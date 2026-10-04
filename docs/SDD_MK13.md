@@ -1,9 +1,9 @@
 # SDD — MK13: The Library Curation Era
 
 **System:** SpotifyTunerMK12 codebase (`C:\Users\FeisalK\WalkmanZX500 SpotifySync\SpotifyTunerMK12`), Sony Walkman NW-ZX507 sync platform.
-**Document version:** 1.0 (2026-09-06)  ·  authoritative `.docx` build: `SDD_MK13.docx`
+**Document version:** 1.1 (2026-09-09)  ·  authoritative `.docx` build: `SDD_MK13.docx` (rebuilt via `docs/md_to_docx.py`)
 **Builds on:** `SDD_MK12.md` (MK11/MK12 Operational Hardening) and, below it, `SDD_MK37_MK37_1_MK37_2.md` (the semantic-integrity mediator). Neither is restated.
-**Iterations covered:** one continuous multi-day session, 2026-08-29 → 2026-09-06 — from "downloads mostly land" to "followed-artist catalogs are substantially complete, favorites and playlists are real, cover art shows, and it runs from one GUI button."
+**Iterations covered:** one continuous multi-day session, 2026-08-29 → 2026-09-06 — from "downloads mostly land" to "followed-artist catalogs are substantially complete, favorites and playlists are real, cover art shows, and it runs from one GUI button." **v1.1 (2026-09-09)** adds §10 — a feature-gap register reconciling what `README.md` describes against what is actually wired in `src/`.
 **Companion artifacts:** `task_plan.md` / `progress.md` (cont.27–46) / `findings.md` — the planning-with-files record, the primary source for this doc. `README.md` Part IX — the narrative version. `catalog_completeness.html` — the per-artist album audit (also an Artifact). Memory `project_walkman_hires_player_playlists_favorites.md` updates #4–#12 — the cross-session record of the Playlists/Favorites solution.
 
 ---
@@ -22,6 +22,8 @@ The full chain of design docs is in `docs/sdd_history/` (extracted from the arch
 | `SDD_MK37_MK37_1_MK37_2.md` | MK37–MK39.1 (MK11) | the semantic-integrity mediator: `mk37_wiring.py`, the mutagen write gate, the MK38.0 freeze |
 | `SDD_MK12.md` | MK11 / MK12 | Operational Hardening: MTP/COM/ADB transport resilience, subprocess isolation, `preflight` wiring |
 | **`SDD_MK13.docx`** (this doc) | MK13 (MK12) | **The Library Curation Era** |
+
+**No SDD past this one.** README Part X (Curation Hardening + Full GUI Exposure, 2026-09-06→08) and Part XI (`src/` reorg + git, 2026-09-08) are narrative-only — this document plus `README.md` Parts IX–XI and `task_plan.md`/`progress.md` (cont.46→52) are the current design record. §10 below is the reconciliation between the README and the wired code as of 2026-09-09.
 
 Nothing in MK13 changes the MK37→MK12 stack. It adds standalone curation scripts beside the pipeline and a thin orchestrator seam (`SpiralOrchestrator._run_tool`).
 
@@ -203,3 +205,124 @@ Post-all-work this session: favorites 2,007 / 2,270 resolvable, playlists 2,850 
 - `main.py` — `🧹 CURATE LIBRARY` button, `_start_curate` / `_curate_thread`, button-state wiring, `FG_GREEN`.
 - `config.py` — `PRIMARY_DOWNLOAD_PROVIDER = "streamrip"`, `DOWNLOAD_PROVIDERS["streamrip"] = True`.
 - `~/AppData/Roaming/streamrip/config.toml` — Deezer ARL (credential; MP3-128 due to a streamrip 2.1.0 free-account bug).
+
+---
+
+## 10. Feature-gap register — README vs wired code (v1.1, 2026-09-09)
+
+### 10.0 Purpose and how to read this section
+
+`README.md` is the human-facing guide; this document is the design contract. Where
+the two disagree, **this section is authoritative** and the README is the defect.
+
+This section serves two roles:
+
+1. **Contract of record** — §10.1 and the "Reality" column of §10.2 state, with
+   file/line anchors, what the wired system *actually does* today. Treat these as
+   the current system contract: any future change that contradicts them must
+   update this section in the same commit.
+2. **Remediation spec** — each gap G1–G7 has a target contract and, in §10.5,
+   testable acceptance criteria. An agent picking up a gap implements against
+   §10.5, not against a prose description elsewhere.
+
+`README.md` has eleven Parts written across ~18 months. Parts I–VIII and the front
+matter (§1–§14) describe the pre-spiral, pre-curation architecture and were never
+retro-fitted. §10.1–§10.2 are the reconciliation: what the README tells a reader
+they have, versus what `src/` actually runs. Verified against the live tree on
+2026-09-09 (device reconnected: `NW-ZX500Series` on ADB).
+
+### 10.1 The two orchestrators, and which button reaches which
+
+| Button (`main.py`) | Thread | What actually runs |
+|---|---|---|
+| `▶ START SYNC` | `_sync_thread` | `config.SPIRAL_ENABLED` defaults **True** → `_spiral_run("full")` → `SpiralOrchestrator`. The legacy `WalkmanSyncAgent.run_sync()` waterfall in the same method is **unreachable** unless `SPIRAL_ENABLED=False`. |
+| `⬇ DOWNLOAD ONLY` | `_download_thread` | `_spiral_run("download")` |
+| `🔍 AUDIT ONLY` | `_audit_thread` | `_spiral_run("audit")` |
+| `🔀 REORGANISE` | `_reorganize_thread` | `_spiral_run("reorganize")` |
+| `🧹 CURATE LIBRARY` | `_curate_thread` | `_spiral_run("curate", dry_run=<Reorg-screen checkbox>)` |
+| `⚡ FULL PIPELINE` | `_full_pipeline_thread` | The **only** path still calling `WalkmanSyncAgent.run_sync()` — the Stage 0–8 waterfall README §7 documents, wrapped in a 5-stage dedup/sync/reorg shell. |
+
+`_STAGE_MATRIX` (`spiral_orchestrator.py:42`) drives the spiral. `"full"` = 19
+stages (`dedup_hard, dedup_soft, completeness, download, transfer, tag, audit,
+reorganize, catalog_scoped, duration_verify, mislabel_fix, desplinter,
+deluxe_merge, fav_upgrade, covers, year_backfill, storage_rebalance,
+album_normalize, favsync`) run across three genre-depth revolutions
+(`_GENRE_DEPTH = {1:4, 2:7, 3:8}`).
+
+### 10.2 Gap register
+
+| # | README says | Reality | Status |
+|---|---|---|---|
+| **G1** | §6 "Buttons" table: 5 buttons (START SYNC, DOWNLOAD ONLY, AUDIT ONLY, REORGANISE, CANCEL). | `main.py` builds **~93 buttons**: the 6 core buttons + `⚡ FULL PIPELINE` + `🧹 CURATE LIBRARY` + ~80 `_tool_btn` entries in the Tools panel (genre-cache ops, log forensics, ADB/device diagnostics, LocalSend check, dedup + **every curation stage as a dry-run / EXECUTE pair**, promotion plan build/execute/rollback, genre-graph, completeness, snapshot viewers, batch-rebuild, config editors). | Doc lag. README §6 covers ~5% of the surface. Part X §88 ("Every Stage Is a GUI Button Now") is the closest current list; §6 itself is stale. |
+| **G2** | §7 "What Actually Happens When You Press Sync — All 9 Stages" (Stage 0 Download → Stage 8 Audit). | That is the **legacy `WalkmanSyncAgent` waterfall**. `▶ START SYNC` runs `SpiralOrchestrator "full"` — different stage set, different names, different order, 3 revolutions. The 9-stage story is accurate only for `⚡ FULL PIPELINE` and the `SPIRAL_ENABLED=False` fallback. `run_sync()` calls inside `_audit_thread`/`_reorganize_thread`/`_sync_thread` are dead code by default. | Doc lag / architectural drift. Part IX §79 introduces `curate` but §7 was never rewritten for the spiral. |
+| **G3** | §7 Stage 7: "the tool writes `.m3u8` playlist files … The Walkman's music player reads these to reconstruct your Spotify playlists." Reads as automatic + complete. | Two-part story. **(a) Fixed since the 2026-08-22 gap:** playlist + prioritized album-completeness, once legacy-only, were wired into the spiral on 2026-09-02 — `completeness` stage (Rev 1, `album_completeness.run_completeness_pass()`; `rank_followed_artists()` ranks by liked-track engagement) and `favsync` stage (`build-favorites-playlists-plan` → `walkman_playlist_import.py`). **(b) Still open:** `favsync` *writes* the M3U8s but cannot *load* them — it emits a WARNING telling the operator to manually trigger a device "Update database" rescan and to manually re-star deleted favorites via `walkman_favplaylist_apply.py favorites`. Smart / streaming-history playlists (legacy "Stage 7b" `smart_playlists()`) were **never ported** — only one M3U8 per Spotify playlist. | Partial. Prioritization gap **closed**; "playlists are automatic" and "smart playlists exist in the spiral" are **not** true. `MEMORY.md`'s "NOT fixed, real feature gap" line is now stale — should read "wired 2026-09-02; load step still manual." |
+| **G4** | §9 "Method 0: LocalSend — WiFi Push (Optional, Internal Storage Only)" and §56 present it as a working optional transport. | **Broken.** The Walkman's LocalSend app now requires **mutual TLS (client certificate)**: `http://<ip>:53317/api/localsend/v2/info` returns raw TLS-Alert bytes, HTTPS gives `TLSV13_ALERT_CERTIFICATE_REQUIRED`. `localsend_transfer.py` speaks plain unauthenticated HTTP only. Every attempt fails → falls back to ADB/COM. `config.LOCALSEND_ENABLED` defaults `False`; the "Check LocalSend connection" button just reproduces the failure. | Root-caused 2026-08-22 (`task_plan.md:3021`), **not fixed** — needs client-cert generation + the LocalSend pairing/registration flow. README should mark it "currently non-functional." |
+| **G5** | §6 implies `🔀 REORGANISE` is a safe "clean up folders" button. | `reorganize` mode runs `walkman_reorganize.reorganize_device()`, which has **no favorited/playlisted pin** (§8 open items). `curate` deliberately avoids the `reorganize` stage (uses `desplinter` + `deluxe_merge`); `reorganize` mode does not. A reorganize run breaks M3U8 playlist lines until its own `favsync` regenerates them, and loses the star on any file it deletes (favorites on *moved* files are content-rematched on rescan and survive). | Known residual. `walkman_reorganize.py` needs the pin, or `reorganize` mode should be re-pointed at the desplinter/deluxe-merge chain. |
+| **G6** | §86 / §88 / Part XI §93 present the `curate` pipeline and per-stage buttons as ready. | Wired and compile-clean, but the full `curate` chain and `walkman_album_normalize.py --exhaustive` (the "IGOR still out of order" fix — scrambled TRCK tags in clean-looking folders) have **never been run end-to-end from the GUI** — the device was asleep/ADB-down at every session close through 2026-09-08. The 3 cleanup passes that did run used `--fix-tags`, not `--exhaustive`. | Unverified, not broken. **Unblocked 2026-09-09** — device reconnected. This is the live click-through README §93 lists as "Deferred". |
+| **G7a** | §6 "Stats Bar … shows live counts" while running. | For spiral runs the bar reads **0/0/0 the entire run** — `_spiral_run` calls `orch.run()` as one blocking call and `_update_audit_stats()` fires once at the end. No progress-callback thread exists. | Known UX gap (`task_plan.md:3065`), not a bug. |
+| **G7b** | §8 / §24 describe the genre graph as an active inference source. | 100 % of `.genre_cache.json` rows carry `source="phase1"`, which `_build_graph()` does not trust → `graph=off` every revolution → the starvation fallback (the genre-bleed mechanism from the 2026-09-02 investigation). Task 33 Part C (thread real provider identity through the Phase-1/1.5/2 waterfall) is deferred. | Partially mitigated by later diversity/specificity guards; root fix outstanding. |
+| **G7c** | — | `audit.py._consolidate_duplicate_folders` groups folders by **last path component only**, so two different albums sharing a title merge (§4.2). This is why `curate` uses filename-keyed `walkman_desplinter.py` rather than a full `audit`. | Known residual (§8). |
+| **G7d** | Prior findings flagged `adb_transfer.pick_storage_balanced()` as "built but never wired". | Still never called — but functionally **superseded** by `walkman_storage_rebalance.py` + the `storage_rebalance` stage (whole-folder SD↔internal rebalancing). | Cosmetic dead code, no longer a feature gap. |
+
+### 10.3 The pattern
+
+Every gap above is one of three shapes, all already named in this project's history:
+
+1. **Doc lag** (G1, G2, part of G3) — the README's front matter (§1–§14, Parts I–VIII) predates `SpiralOrchestrator` and was never rewritten; newer Parts append rather than correct.
+2. **"Wired but not the failing path" / "built but not loaded"** (G3 load step, G5, G7a) — the same class as MK12's "recovery code that exists but isn't called" and MK13 §1 finding 1 ("state keyed to a path needs the pin at every move site"). The M3U8s get written; nothing loads them. The reorg pin exists in `audit.py`; `walkman_reorganize.py` never got it.
+3. **Root-caused, scoped, not yet done** (G4 mTLS, G6 exhaustive run, G7b genre-source) — real work items with a known cause, waiting on a priority call or a connected device.
+
+### 10.4 Doc actions — DONE 2026-09-09
+
+- `README.md` §6 → stale-warning callout added above the 5-row table, pointing to Part XII §95 + §88. **Done.**
+- `README.md` §7 → lead callout added: `▶ START SYNC` runs the spiral; the 9 stages describe `⚡ FULL PIPELINE` + the `SPIRAL_ENABLED=False` fallback only. **Done.**
+- `README.md` §9 → Method 0 (LocalSend) marked "currently non-functional — device requires mutual TLS, client is plain-HTTP (2026-08-22)." **Done.**
+- `README.md` → new **Part XII** ("What Actually Works Today") — human-facing correction sheet for §6/§7/§9, links here for the contract. **Done.**
+- `MEMORY.md` → `project_pipeline_state.md` pointer updated: playlists/completeness wired into the spiral 2026-09-02; remaining gap is the manual load / re-star step. **Done.**
+- `docs/md_to_docx.py` → committed; `SDD_MK13.docx` rebuilt from this file. **Done.**
+
+### 10.5 Remediation specs — acceptance criteria
+
+Each criterion is a concrete, checkable end state. "Verified" means the check ran
+against a connected `NW-ZX500Series`, not just headless. An agent picking up a gap
+implements against this list.
+
+**G1 — button inventory in the docs**
+- [ ] `README.md` §6 no longer presents a button list it claims is complete (callout added — sufficient for now), OR §6's table is regenerated from `main.py` and matches the live count.
+- [ ] Part X §88 (or a new appendix) carries a generated `button → thread → stage/tool` table covering every `_btn(...)` / `_tool_btn(...)` in `main.py`.
+- Non-goal: enumerating all ~93 in README prose.
+
+**G2 — the "9 stages" narrative**
+- [x] A reader landing on §7 is told, before the stage list, that `▶ START SYNC` runs the spiral. (callout added)
+- [ ] Part IX §79 (or a new §) documents `_STAGE_MATRIX` verbatim — every mode, every stage, execution order, the revolution model — so §7 can stay as legacy-only reference.
+
+**G3 — playlists & favorites**
+- Target contract: after a `full` or `curate` run with a connected device, playlists load and favorites are correct with **at most one explicit GUI prompt** — never a silent log WARNING as the only signal.
+- [ ] `favsync` triggers the device "Update database" rescan itself (UI-tap automation exists in `walkman_app_refresh.py` / `walkman_favplaylist_apply.py` — wire it in).
+- [ ] `favsync` auto-runs the deleted-favorite re-star queue when non-empty (it already writes `*_restar*.json`).
+- [ ] Decision recorded here: port legacy `smart_playlists()` (streaming-history) into a spiral stage, or declare it dropped.
+- [ ] Verified: one Spotify playlist + its track count match in-app after a run, zero manual taps beyond the one prompt.
+
+**G4 — LocalSend mutual TLS**
+- Target contract: LocalSend either works over mTLS, or is removed from the transport dispatcher and the docs. No middle state.
+- [ ] `localsend_transfer.py` generates/persists a client cert and completes LocalSend's pairing flow, OR `LOCALSEND_ENABLED` + the dispatcher branch are deleted and README §9 Method 0 becomes a historical note.
+- [ ] `transport_selftest.py` LocalSend step passes a real send+move, OR is removed.
+- [ ] No code path silently attempts LocalSend and swallows a TLS error as "unreachable."
+
+**G5 — reorganize favplaylist pin**
+- Target contract: no GUI-reachable stage moves or deletes a favorited/playlisted file without honoring `walkman_dedup._load_favplaylist_protected_paths()`.
+- [ ] `walkman_reorganize.reorganize_device()` loads the protected set and (a) never deletes a protected file, (b) forces a protected file's destination to its current path (the same pin `audit.py` applies at its 4 sites).
+- [ ] Test: a protected file in a reorg plan is left in place.
+- [ ] Verified: a dry-run `reorganize` over the live library reports 0 protected-file moves.
+
+**G6 — first full `curate` / `--exhaustive` run**
+- [ ] `🧹 CURATE LIBRARY` with Dry-run ON completes end-to-end against the device, exit 0, canary passes, no unhandled exception.
+- [ ] One real dry-run stage (`album_normalize --exhaustive`) produces a sane plan (flagged folders genuinely have scrambled TRCK tags).
+- [ ] A real `--exhaustive` run; then IGOR / Late Registration / NOIR verified in-app to play in order after a rescan.
+- [ ] `progress.md` cont.≥52 records the run outcome.
+
+**G7 — smaller items**
+- G7a stats bar: [ ] a progress callback updates the bar mid-run, OR §6 is corrected to say counts land at the end (the callout covers the doc side for now).
+- G7b genre source: [ ] `genre_client` writes a real provider name into `.genre_cache.json` `source` (Task 33 Part C); [ ] a fresh run logs `graph=on` in Rev 2/3.
+- G7c `_consolidate_duplicate_folders`: [ ] folder-key becomes `(norm_artist, norm_album)` from tags, not last-path-component; [ ] two same-titled albums by different artists are not merged in a dry-run.
+- G7d `pick_storage_balanced`: [ ] deleted, OR a one-line comment in `adb_transfer.py` points to `walkman_storage_rebalance.py` as the live mechanism.
