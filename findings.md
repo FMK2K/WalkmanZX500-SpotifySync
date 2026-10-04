@@ -411,3 +411,503 @@ merely undocumented, which matters more than the doc staleness itself.
   alt/grunge artists. Same bleed mechanism as Adele->Afrobeats: library-dominant African genre
   assigned when the lookup finds no strong signal.
 - => targeted fix (~dozens of files), not a full 6,400-file re-audit.
+
+---
+
+# 2026-09-09 (cont.52) — README / SDD feature-gap audit (for the doc-update task)
+
+Goal: document where README.md describes buttons/features that are not wired, are
+broken, or behave differently than written. Verified against the live `src/` tree.
+
+## G1 — README §6 "Buttons" table is 5 buttons; the GUI has ~93
+- README §6 lists only: START SYNC, DOWNLOAD ONLY, AUDIT ONLY, REORGANISE, CANCEL.
+- `main.py` actually builds: `▶ START SYNC` (`_start_sync`), `⚡ FULL PIPELINE`
+  (`_start_full_pipeline`, l.700), `🧹 CURATE LIBRARY` (`_start_curate`, l.1564),
+  `🧰 DOWNLOAD ONLY`, `🔍 AUDIT ONLY`, `🔀 REORGANISE`, `■ CANCEL`, **plus the
+  entire Tools panel** — ~80 `_tool_btn(...)` entries (l.774-1398): genre-cache
+  ops, log forensics, device/ADB diagnostics, LocalSend check, dedup + every
+  curation stage as a dry-run/EXECUTE pair, promotion plan build/execute/rollback,
+  genre-graph, completeness, snapshot viewers, batch-rebuild, config editors.
+- Memory (cont.51) confirms "93 buttons" headless-verified. README documents ~5%.
+
+## G2 — README §7 "All 9 Stages" describes the LEGACY waterfall, not what runs
+- `_sync_thread` (main.py:3747): `if config.SPIRAL_ENABLED (default True): _spiral_run("full"); return`.
+  The legacy `WalkmanSyncAgent.run_sync()` (the Stage 0-8 waterfall README §7
+  documents) is only reached when `SPIRAL_ENABLED=False`.
+- `▶ START SYNC` → `_spiral_run("full")` → `SpiralOrchestrator` with
+  `_STAGE_MATRIX["full"]` = {dedup_hard, dedup_soft, completeness, download,
+  transfer, tag, audit, reorganize, catalog_scoped, duration_verify, mislabel_fix,
+  desplinter, deluxe_merge, fav_upgrade, covers, year_backfill, storage_rebalance,
+  album_normalize, favsync} run over 3 genre-depth "revolutions". ~19 stages,
+  not 9, different names, different order.
+- The "9 Stages" narrative is still literally accurate ONLY for `⚡ FULL PIPELINE`
+  (`_full_pipeline_thread` → `WalkmanSyncAgent.run_sync()`) and the
+  `SPIRAL_ENABLED=False` fallback.
+- `walkman_sync.py`'s `run_sync()` calls from `_audit_thread`/`_reorganize_thread`/
+  `_sync_thread` are dead code under the default `SPIRAL_ENABLED=True`.
+
+## G3 — Playlists & Favorites: partially closed since the 2026-08-22 gap, still not "automatic"
+- HISTORY: 2026-08-22/23 (Task 31 Interrupt 3 / Task 33) found playlist generation
+  + album-completeness lived ONLY in `WalkmanSyncAgent.run_sync()`, unreachable
+  except via `⚡ FULL PIPELINE`. Memory MEMORY.md still says "NOT fixed, real
+  feature gap" — that line is now STALE.
+- 2026-09-02 (post-wipe recovery) DID wire both into the spiral:
+  - `completeness` stage (spiral_orchestrator.py:706-757, Rev 1 only) calls
+    `album_completeness.run_completeness_pass()`; `rank_followed_artists()`
+    (album_completeness.py:189) now ranks by liked-track engagement — so
+    "prioritized album-completeness" now EXISTS (was the Task 33 Part B ask).
+  - `favsync` stage (spiral_orchestrator.py:388-402): runs
+    `cli_runner build-favorites-playlists-plan` then `walkman_playlist_import.py`
+    (writes M3U8s).
+- REMAINING GAPS (real, current):
+  1. `favsync` writes M3U8s but CANNOT load them — it logs a WARNING telling the
+     user to MANUALLY trigger a device "Update database" rescan (UI tap) and to
+     MANUALLY re-star deleted favorites via
+     `WALKMAN_FAVPLAYLIST_PLAN=... python walkman_favplaylist_apply.py favorites`.
+     So playlists/favorites are semi-automatic at best.
+  2. Smart / streaming-history playlists (legacy "Stage 7b" `smart_playlists()` off
+     `streaming_history.py`) were NEVER ported to the spiral — only the
+     plan-based one-playlist-per-Spotify-playlist M3U8s. `_build_scores` /
+     `priority_score` exist but nothing wires them into spiral playlist output.
+  3. README §7 Stage 7 still says "the tool writes .m3u8 ... The Walkman's music
+     player reads these" as if it's automatic and complete.
+
+## G4 — LocalSend (README §9 "Method 0") is BROKEN, not merely "optional"
+- README §9 + §56 present LocalSend as a working optional WiFi transport
+  ("Internal Storage Only").
+- 2026-08-22 (task_plan.md:3021-3033): root-caused — the Walkman's LocalSend app
+  now requires **mutual TLS (client certificate)**. `http://<ip>:53317/api/localsend/v2/info`
+  returns raw TLS Alert bytes; HTTPS gives `TLSV13_ALERT_CERTIFICATE_REQUIRED`.
+  `localsend_transfer.py` only speaks plain unauthenticated HTTP.
+- Status: NOT fixed (needs client-cert generation + LocalSend pairing/registration
+  flow). Every LocalSend attempt fails and falls back to ADB/COM. `LOCALSEND_ENABLED`
+  defaults `False`. The "Check LocalSend connection" GUI button just reproduces the
+  failure.
+
+## G5 — `🔀 REORGANISE` button can orphan favorites/playlists
+- `_STAGE_MATRIX["reorganize"]` runs the `reorganize` stage →
+  `walkman_reorganize.reorganize_device()`. Per SDD_MK13 §8, `walkman_reorganize.py`
+  has NO favorited/playlisted pin. `curate` deliberately avoids the `reorganize`
+  stage (uses desplinter + deluxe_merge instead) but the `reorganize` mode /
+  REORGANISE button still calls it. A reorganize run moves favorited files →
+  their `is_favorites` rows are content-rematched on rescan (survive) but M3U8
+  playlist lines break until a `favsync` (which `reorganize` mode DOES include).
+  Favorites for any file the reorg happens to delete are lost.
+
+## G6 — curate pipeline + `album_normalize --exhaustive` wired but never run E2E
+- Tasks 37/38 (2026-09-08): full `curate` chain + `--exhaustive` album-order fix
+  wired into `_STAGE_MATRIX` and given standalone GUI buttons, all compile-clean,
+  but "NOT yet run end-to-end from the GUI (device was asleep/ADB down at session
+  end)". The 3 cleanup passes that DID run used `--fix-tags`, not `--exhaustive`,
+  so scrambled-TRCK-tag clean-looking folders (the "IGOR still out of order"
+  class) are still unfixed library-wide.
+- 2026-09-09: device IS now connected (NW-ZX500Series on ADB) — the live
+  click-through from README §93 "Deferred" is now unblocked.
+
+## G7 — smaller known deltas
+- Stats bar reads 0/0/0 for the whole spiral run — `_spiral_run` calls `orch.run()`
+  as one blocking call; `_update_audit_stats()` fires once at the end. Known UX
+  gap, not a bug (task_plan.md:3065). README §6 "Stats Bar ... shows live counts"
+  overstates it for spiral runs.
+- Genre graph: 100% of `.genre_cache.json` has `source="phase1"`, which
+  `_build_graph()` doesn't trust → `graph=off` every revolution → starvation
+  fallback (the genre-bleed mechanism). Task 33 Part C (thread real provider
+  identity) is deferred. Partially mitigated by later guards.
+- `_consolidate_duplicate_folders` groups folders by last-path-component only →
+  still merges distinct same-titled albums by different artists (SDD_MK13 §4.2 /
+  §8). Why `curate` uses `walkman_desplinter.py` instead of a full `audit`.
+- `pick_storage_balanced()` still never called (findings 2026-09-02) — but
+  functionally superseded by `walkman_storage_rebalance.py` + the
+  `storage_rebalance` stage, so this is now cosmetic dead code, not a gap.
+
+## Doc-build mechanics
+- No pandoc. `SDD_MK13.docx` docProps/core.xml creator = `python-docx`,
+  default template (Mac Word Normal.dotm). anaconda base has `python-docx` 1.2.0
+  + `markdown`. → write a small md→docx converter (headings / tables / code
+  fences / bold / lists), commit it as `docs/md_to_docx.py` for repeatability.
+  DONE 2026-09-09.
+
+---
+
+# 2026-09-09 (cont.52) — Comprehensive master SDD (Task 40) — source map
+
+Building docs/SDD_SpotifyTuner_Complete.md. Astral sample structure (from
+C:\Users\FeisalK\Downloads\Astral-SDD-Research-Page.docx, dumped to
+scratchpad/astral_sdd_dump.txt): Cover ("Software Design Document"/title/team/
+distribution clause) -> REVISION HISTORY table (Revision|Date|Affected Pages|
+Explanation) -> TABLE OF CONTENTS -> 1 Scope (Document Purpose and Scope) ->
+2 Overview (system philosophy / operational workflow / user journeys / frontend
+separation of concerns / theoretical background + definition of terms) ->
+3 Software Architecture (high-level flow / Development Environment / SBOM tables
+[Component|Version|Usage|Developer|Integration Status] / File Structure tree /
+Class structure) -> 4 Data Design (Object structure / Database Model / IPC /
+Memory Schema / JSON Payload Structure) -> 5 Software Functionality (core
+capabilities / use cases / function execution) -> 6 Conclusion (decision +
+rationale / success metrics / key risks + mitigations / integration challenges /
+proposed strategy). ~490 lines, 2 tables, H1/H2/H3.
+
+## Version-history spine (READ from README this session)
+- NUMBERING IS TANGLED. Two+ schemes:
+  * Rev 1..Rev 14, then Rev 14.1..14.9.8. Rev 14.9.8 == "MK17".
+  * "MK8 Patch Notes" (LOG_17/17_2, 7 bugs) sits between Rev history and Part II.
+  * Part II "MK26->MK33" = the SDD_MK15..MK22 line renumbered (adversarial CTO).
+  * Part III MK34, IV MK35, V MK36, VI MK37-39.1, VII MK11/MK12 (yes, "11/12"
+    is the Operational Hardening era, out of numeric order), IX MK13, X-XII.
+- Era I Rev1-14 (hardware reality): Rev1 CSV tag writer; Rev2 ID3v2.4-silently-
+  ignored -> save(v2_version=3), two-pass fuzzy match, TPE2 AlbumArtist mandatory,
+  FAT32 sanitize; Rev3 Spotify API (genre 403 latent); Rev4 spotipy OAuth + Liked
+  + POPM/RATING workaround; Rev5 Shell.Application CopyHere (async discovery +
+  single-thread serialize) + Tk GUI; Rev6 WALKMAN_STORAGE "Memory Card" bug (100%
+  of "folder not found"), genre_client waterfall (Last.fm->MB->Deezer->Discogs),
+  FEATURE_ARTISTS_IN_TITLE; Rev7 Stage 0 auto-download SpotiFLAC+TIDAL, album-wise,
+  ffmpeg dep; Rev8 adb_transfer.py + dispatcher pattern (mtp_transfer.py router);
+  Rev9 device_library.py structured (norm_artist,norm_album)->{titles} index
+  (killed "Intro" false positives); Rev10 audit.py + walkman_reorganize.py;
+  Rev11 ai_helper.py (Gemini->DeepSeek, 5s timeout), GENRE_WORKERS 50, F15
+  sleep-prevent; Rev12 Tools sidebar, log viewer + error analyser, per-artist
+  genre purge; Rev13 USE_ADB=True default, am broadcast MEDIA_SCANNER per file,
+  dialog_watcher.py daemon (3 backends), AUDIT_FOLDER_MODE.
+- Rev14 (diagnostic): HypB id3_helpers.py — save(v2_version=3) silently drops
+  v2.4-only frames (TDRC/TIPL/TMCL/TSOP/TSOA) unless update_to_v23() first; 22
+  save sites, 0 called it, bug since Rev8; 1,417 downgrades in LOG-9. HypA
+  walkman_app_refresh.py — Sony Music app has private SQLite DB, ignores
+  MediaStore; ui_tap (safe) / pm_clear (destructive) / off. HypC cover_art.py —
+  ZX500 only decodes baseline JPEG <=500px <=90KB reliably. + scan retry ladder,
+  preflight.py (kill adb.exe / close Explorer / cycle WPD / disable AutoPlay),
+  workload routing bulk/audit, sync_state.py SQLite per-file/field priority DB,
+  resource_monitor.py (GDI/USER/handle watchdog 3-tier warn/throttle/abort).
+- Rev14.1 LOG-9 hotfix (reorg thread missing hooks; silent-success hooks;
+  _ps_exe NameError; implicit workload tag). 14.2 dialog_watcher.start() NEVER
+  CALLED since Rev13 + Win11 Fluent hyperlink dialogs + Cancel-safety list.
+  14.3 session_guard.py — Win Update TrustedInstaller 3x reboot mis-blamed as
+  agent shutdown; pending-restart warn + stale temp sweep + WAL checkpoint per
+  batch. 14.4 walkman_dedup.py rewrite (zero-length, inferior-metadata, hard vs
+  soft .deleted/, report/active/off, canonical (artist,album,title) key). 14.5
+  resource_monitor 3-tier (WinError 1450 = GDI not disk). 14.6 per-provider
+  adaptive timeouts (was flat 180s x9), provider circuit breaker (15 fails),
+  streamrip 3x->1x, UTF-8 stdout, robust _exists(), Gemini breaker (20x429),
+  post-scan ADB 3x retry; MC 4.33x speedup. 14.7 walkman_promote.py (dedup
+  BEFORE reorganize, ZX500 format priority ladder, 4-gate execute safety +
+  rollback journal). 14.8 ADB contract bug (dest_parts folder-vs-file),
+  per-worker CopyHere breaker, deferred_transfers.py (>100MB), transport_selftest.
+  14.9 self-heal: _parse_adb_push_output (N pushed => success despite exit 1),
+  _verify_remote_size, device_scrub.py (remove file-blocking-folders),
+  sync_planner.py, device_index.py (find -maxdepth 3 once), free_space_check.py.
+  14.9.1 F1 GUI clobber of WRITE_STORAGE / F2 router -1 fallthrough / NoneType
+  .strip() killed index; MC: refresh TIDAL token = 40x any code fix. 14.9.2
+  7 patches (empty playlists key-vs-content; African Giant genre splinter ->
+  _consolidate_album_genres; m4a->mp3 _tag_file return path; audit "0 files"
+  no-op; metakey invalidation). 14.9.3 hardcoded track_number="1" in local
+  fallback. 14.9.4 title cleaning + NFC + master artist string. 14.9.5
+  OFFLINE_MODE (spotify_local_data primary) + 2-tier genre consolidation +
+  narrowed _BROAD_GENRES. 14.9.6 U1 utf-8 subprocess / A1 artist genre cache /
+  A2 Groq fallback when Gemini breaker trips / R2 smart title-case. 14.9.7 P1
+  tag-write retry (600 Errno13 Defender locks/13h) / O1 audit stray Spotify call
+  in OFFLINE_MODE / P2 _safe paren-balance / P3 ADB daemon self-heal. 14.9.8
+  (MK17) Part A P1-P5 operator hardening + Part B M1-M7 (downloads_ingest.py,
+  sparse-artist genre guard GENRE_ARTIST_MIN_TRACKS, cross-format dedup, album
+  completeness "WE ALSO WANNA MAKE SURE WE HAVE COMPLETE ALBUMS ALWAYS").
+- Part II MK26-33: adversarial CTO, 62 patches. MK26 8 log bugs (DIALOG_STORM,
+  RunAbortPolicy). MK27 10 structural (_stage1_ok gate, _ensure_deleted_folder,
+  settling_delay_s=1.5 Sony FUSE, _MTP_DEDUP_LOCK). MK28 3 epics (inference/cache
+  separation, metakey redesign, device sync contract). MK29 epistemic separation
+  (source-type discrimination, truth resolver, lazy invalidation, sync state
+  machine). MK30 evaluability field, legacy_unknown, sampling validation. MK31
+  authority field, contested_external, intent log, retryable-vs-manual. MK32
+  AUTHORITY_POLICY frozen dict, jitter, heartbeat, operator CLI. MK33
+  POLICY_VERSION+decision_trace, provider rate budget (token buckets), novel
+  severity, owner_id+lease, ResolvedView. Archive: walkman_sdd_MK19.docx.
+- Part III MK34 Reconciliation Engine: 3 failure classes (A false success
+  CopyHere size 0 / B state divergence ADB 27901 vs 0 / C silent destructive
+  Stage0 deletes 3646 then Stage1 fails continue). Schema v34.0: SourceRef ->
+  RawRecord -> NormalizedTrack + FieldProvenance / FieldConflict / Reconciliation
+  Decision / AuditEvent; 6-method engine ingest->normalize->detectConflicts->
+  resolve->audit->export. mk34_reconciliation/observer/planner/executor/
+  invariants/replay.py. .mk34_audit.jsonl. Archive walkman_sdd_MK20.docx.
+- Part IV MK35: trust lattice + quorum verification, capability-locked execution
+  (5-min TTL tokens, _CAPABILITY_REGISTRY RLock), pure replay vs persisted
+  bundle, declarative policy DSL (PolicyDocument.from_json, STRATEGY_HANDLERS).
+  Archive walkman_sdd_MK21.docx.
+- Part V MK36: trust provenance graph (correlated-failure domains — 3 strategies
+  through same ADB daemon != independent), SQLite durable capability store
+  (multi-process), runtime fingerprint in every bundle, 4-event transfer
+  lifecycle (PRE_TRANSFER/TRANSFER_COMMITTED...), content-addressable snapshot
+  lineage. Archive walkman_sdd_MK22.docx. spotifytuner_graph.json.
+- Part VI MK37-39.1: SDD_MK37_MK37_1_MK37_2.md is authoritative. MK37 consolidated
+  MK15/34/35/36 infra into mk37_wiring.py single integration point. MK37.1 4
+  governance risks. MK37.2 capability-TTL endurance defect (9h45m run). Genre
+  contamination incident ("everything became Afrobeats", LOG_17) -> MK38.0
+  emergency freeze of ALL inference-sourced semantic writes at call-site
+  (mk38_0_semantic_write_barrier.py, is_frozen() defaults True, 3-way-AND unlock).
+  MK38.1 SHA-256 quorum fix. MK39 mediator + mutagen-boundary monkey-patch gate
+  (hard-fails unmediated tag writes) + user-canonical source path (filenames =
+  human intent, recognized without reopening inference vector) + Phase I/II/III
+  containment. MK39.1 L4: 320/320 regression tests.
+- Part VII MK11/MK12 (2026-07-12->17): Council of Three. Task1 MTP deep-clean
+  hang (Explorer/WPD COM host poisoning, not .Items() algo; preflight.ensure_run_
+  once never called from deep-clean; adb_delete.py). Task2 full-sync ran
+  reorganize 3x/run -> once. Task3 genre graph _build_graph never built (empty
+  Rev1 cohort skip) + MK38.0 stays frozen (preview-genre-consolidation CLI
+  instead). Task4 wpd_transfer.py WPD scan indefinite hang -> subprocess
+  isolation + OS kill + quiet_timeout_s + max_duration_s dual guard. Task4b
+  WPDBusEnum (was "WpdMtp" — reset never worked ever). Task5 overnight
+  resilience. Task6 localsend_transfer.py (WiFi, internal-only, send-then-adb-mv;
+  LOCALSEND_ENABLED=False). Tasks8-14: LRCLIB lyrics, storage-aware FLAC/MP3
+  fallback, ContentProvider write CONFIRMED DEAD (non-exported, SecurityException),
+  AcoustID wiring, TuneMyMusic CSV, ListenBrainz discovery, offline telemetry
+  (blocked same wall as Task10). SDD_MK12.md.
+- Part VII cont Tasks 15-29: Task15 opt-in COMTransport + COM free-space; Task16
+  ADB-over-WiFi (192.168.68.63:5555); Task17 adb diag tooling; Task18 pnputil
+  driver-removal ADB fix (later NOT reliable) + SystemExit-vs-Exception crash;
+  Task19 SD 0-files silent-skip; Task20 sync_state bug in isolated COM worker +
+  VPN breaks LocalSend discovery; Task22 ADB flakiness ROOT CAUSE = physical USB
+  I/O error, fixed by cable+port swap (ADB_TRACE=all); Task23 rename_file_on_
+  device hang; Task25 _adb_cmd `sh -c` calling pattern silently broke device
+  enumeration project-wide; Task26 INCIDENT audit --dry-run made 103 real writes
+  (dry_run not respected at depth); Task27 fix + 2nd incident (Backtrack Reorg
+  1,150 moves); Task28 7.76h clean re-verify (33,033 [DRY-RUN] lines, 0 writes).
+- Part IX MK13 + Tasks 30-40: Task30 real-run crash (shared tmp_dir rmtree) +
+  87 MF DOOM canonical-move dupes (folder-only compare, not filename). Task31
+  tiered plan. Task33 port playlists+completeness (legacy-only) into Spiral.
+  Task34 device cleanup then BLOCKED by peer rooting session; INTERNAL STORAGE
+  WIPED by peer's fastboot oem unlock x2 (userdata wiped, bootloader stayed
+  locked); genre corruption 1,797 SD files by 8h audit (starvation fallback ->
+  library-dominant Afrobeats/Amapiano; Adele "19" bled). Post-wipe recovery
+  (SD-only): genre bleed gate, album-completeness a/b/c into Spiral, playlists
+  M3U8. MK13 5 bodies of work: (1) Playlists via .m3u8 import (write_text_file_
+  to_device folder-not-file bug since 2026-04-30) + Favorites via
+  walkman_favplaylist_apply.py UI-tap (star is a TOGGLE; wrong-artist bug: Steve
+  Lacy "Only If" -> Janet "If"). (2) Audit incident: _consolidate_duplicate_
+  folders no pin, 900 files orphaned + Music/Music nested tree; 4-site pin fix.
+  (3) 8 tools: desplinter/deluxe_merge/fav_upgrade/cover_fill/year_backfill/
+  storage_rebalance/incompleteness_scan/catalog_fill_scoped. (4) fill tools.
+  (5) curate spiral mode + CURATE LIBRARY button. Findings: state keyed to path
+  needs pin at EVERY move site; favorites survive DB rebuild (content-matched),
+  playlists don't; exact-normalized title match wrong 15-30% one-directionally.
+- Part X curation hardening: safe-overwrite adb (.__ovwtmp sidecar+verify+swap);
+  walkman_album_normalize.py rebuilt (canonical-Deezer-anchored, --fix-tags
+  rewrites TRCK which player orders by, --exhaustive drops filename pre-filter);
+  duration_verify stage. Part XI src/ reorg (flat 488-item -> git repo, run.py
+  launcher, config.BASE_DIR=STATE_DIR). Part XII feature-gap register (this
+  session — SDD_MK13 §10 / README Part XII).
+
+## Device naming
+Docs variously say NW-ZX500 / NW-ZX507 / ZX500Series. adb getprop ro.product.model
+= "NW-ZX500Series" (2026-09-09). Android 9, toybox (NO unzip), locked bootloader,
+non-rooted, com.sony.walkman.highresmediaplayer with non-exported PlayerMediaProvider.
+
+---
+
+## 2026-10-03 — Task 41 planning: Spotify link-paste sync, architecture survey
+
+Read-only survey for the "paste a Spotify link -> sync just that scope" feature plan
+(full writeup in task_plan.md Task 41). Key facts confirmed against live src/:
+
+- `downloader.run_downloads(track_map, cancelled, liked_album_ids=set(), sp_client=None)`
+  is the established universal entry point for "download+tag+transfer a specific track
+  list" -- `catalog_fill_download.py` and `catalog_fill_scoped.py` both call it with
+  `track_map = {"__key__": tracks}` / `cancelled = [False]`. This is the reuse target,
+  not a new pipeline.
+- Album-wise vs per-track download is decided by `ALBUM_DOWNLOAD_THRESHOLD_MISSING`
+  (default 3, `downloader.py:557`) compared against how many of an album's tracks are
+  present in the track_map passed in (`downloader.py:3598-3611`). This means: pass 1
+  track -> stays per-track; pass a whole album's tracks -> triggers the existing
+  `_download_full_album` whole-album TIDAL/monochrome path (`downloader.py:3089`) for
+  free, no new branching needed.
+- `_tag_file` (`downloader.py:1352`) writes title/artist/album/album_artist/track#/
+  disc#/year immediately at download time. `_embed_cover_for_track`
+  (`downloader.py:94`) embeds cover art immediately too, sourced from
+  `track["album_image"]`, which `spotify_client._parse_track` (`spotify_client.py:245`)
+  already populates from Spotify's own CDN image URL. Only `track["genre"]` is never
+  set by any existing scoped-download caller -- genre resolution lives exclusively
+  inside `audit.LibraryAuditor.run()`'s huge per-file loop (`audit.py` ~1400-2600,
+  calling `genre_client`'s private `_lastfm`/`_deezer`/`_musicbrainz`/`_discogs`/AI
+  waterfall functions directly) -- there is no clean, already-extracted
+  `resolve_genre(artist, title)` function to call standalone today.
+- `spotify_client.get_playlist_tracks(sp, playlist_id)` (`spotify_client.py:199`)
+  already works for ANY accessible playlist regardless of ownership (uses
+  `sp.playlist_items`, no extra scope) -- reusable as-is for a pasted public-playlist
+  link. No `get_track`/`get_album_tracks` helpers exist yet; those are the only new
+  Spotify-fetch code the feature needs (thin `sp.track()`/`sp.album()`+
+  `sp.album_tracks()` wrappers feeding the existing `_parse_track()` dict shape).
+- The M3U8-writing path for a playlist link can reuse `walkman_playlist_import.
+  build_m3u8()` + `adb_transfer.write_text_file_to_device()` verbatim, plus the
+  (artist,title)-normalized device-matching helper already written inline in
+  `cli_runner.py`'s `build-favorites-playlists-plan` mode (`cli_runner.py:661-677`,
+  function `_resolve()`) against `walkman_dedup._bulk_device_scan()`. Should be lifted
+  into a small shared helper rather than duplicated.
+- `cli_runner.py`'s generic `run-tool <script.py> [args]` delegator +
+  `_RUN_TOOL_OK` whitelist (`cli_runner.py:109-126`) is the existing mechanism for
+  adding a new standalone script to the GUI without touching the MODES tuple -- exactly
+  the wiring point for a new `walkman_link_sync.py`.
+- GUI already has `tk.Entry`/`StringVar` free-text-input precedent (ADB shell popup,
+  `main.py:2599-2605`; two search bars) and the `_tool_btn` helper (`main.py:774`) for
+  wiring a new button into the Tools panel with the same threading.Thread + CLI-viewer
+  streaming every other tool button uses.
+- This feature needs a LIVE Spotify OAuth client regardless of `config.OFFLINE_MODE`
+  (no offline-export data exists for a link the user hasn't already synced).
+
+No code written this session -- planning only, per user request.
+
+---
+
+## 2026-10-04 -- Task 41 sandbox experiment: no-developer-API fetch methods, head-to-head
+
+User asked to prototype, in an isolated sandbox only (nothing in this repo touched --
+all files live under the session scratchpad dir
+`link_sync_sandbox/{spotify_link.py,methods.py,compare.py}`), assuming the Spotify
+Developer API is NOT available, and to test multiple fetch routes against each other:
+web scraping vs. an AI inquiry. Ran all methods against 4 real public links (a track,
+an album, a small playlist, a >100-track playlist) from this sandbox's network.
+
+### Method A -- oEmbed (`open.spotify.com/oembed?url=...`)
+Official, unauthenticated, zero risk. Returns only `{title, thumbnail_url}`. Confirmed
+working for track/album/playlist alike. Not sufficient alone -- no artist field
+separated from title, no album, no tracklist, no duration.
+
+### Method B -- `/embed/{track|album|playlist}/{id}` page's server-rendered
+`__NEXT_DATA__` JSON (no token, no login, no cookies needed)
+This is the real find: unlike the normal `open.spotify.com/track/...` page (pure
+client-shell, nothing server-rendered -- confirmed empty `<meta>`/`<title>`), the
+`/embed/` variant server-renders a full JSON blob with structured data:
+- **track**: title, artists[] (name+uri), releaseDate, duration, explicit flag,
+  3 cover-art sizes. CONFIRMED GAP: no album name/id anywhere on a bare track's
+  embed entity (`relatedEntityUri` points at the artist, not the album).
+- **album**: name, subtitle (=album artist string), releaseDate (CONFIRMED often
+  `null` even for a real, old, well-known album -- Scorpion returned
+  `"releaseDate": null`, a real asymmetry vs. the official Web API which always has
+  this), full `trackList[]` (confirmed exactly matches real length, e.g. 25/25 for
+  Scorpion) but each item only has `{title, subtitle(=artist string), uri, duration}`
+  -- no explicit track_number/disc_number field (order = list order; multi-disc
+  albums have no disc marker at all) and no per-track album-art/ISRC.
+- **playlist**: name, full `trackList[]` up to a CONFIRMED HARD CAP of exactly 100
+  items with NO pagination support -- tried `?offset=100`, `?offset=100&limit=100`,
+  `?page=2`, all three returned the identical first-100 (same first/last track),
+  and no `nextOffset`/`totalCount`/`hasNext` field exists anywhere in the payload to
+  even detect truncation programmatically. "Peaceful Piano" (real-world playlist,
+  >100 tracks) silently truncates at 100 via this method. Also CONFIRMED: playlist
+  track items carry NO album field at all (only the artist subtitle) -- a naive
+  reuse of that subtitle as "album" is actively wrong (e.g. Taylor Swift's "Patient
+  Zero" got mislabeled "Taylor Swift" as its album in the first prototype pass).
+- Fragility/ToS note: this is unofficial scraping of a page not meant for
+  programmatic structured-data extraction; the `__NEXT_DATA__` shape can change
+  without notice (unlike a versioned public API contract) and depending on jurisdiction
+  this may run against Spotify's ToS even though technically unauthenticated.
+
+### Method C -- AI inquiry (reusing the real project's own `ai_helper.call_ai()`
+7-provider waterfall, read-only import, no repo changes)
+Confirmed NON-FUNCTIONAL to mostly-useless in this sandbox:
+- Groq (first 5 of 7 providers in the waterfall) returned `HTTP 403: Access denied.
+  Please check your network settings` on EVERY call, including the connectivity
+  self-test -- this sandbox's network blocks groq.com outright (separately, memory
+  already notes Groq+gemini-2.0-flash models were decommissioned by their providers,
+  compounding the problem).
+- First full run (tracklist-listing prompt): ALL 7 providers in the waterfall
+  returned nothing -- `call_ai()` returned `None`.
+- Second run (single-fact prompt, "what album is this track on"): got a response,
+  but it was `{"album": "�"}` -- a single mojibake/garbage character, unusable.
+- Even disregarding this sandbox's specific network restrictions, the structural
+  problem stands: an LLM has no live view of a playlist's actual current contents
+  and can only "recall" training-data knowledge of very famous, static releases --
+  not suitable as a primary metadata source for an exact tracklist. Not recommended
+  as a data source at all; at most a disambiguation aid, and even that is unproven here.
+
+### Method D (discovered during testing, not in the original 2-method framing) --
+Deezer's free, keyless public search/album API (`api.deezer.com`)
+Already a trusted data source elsewhere in THIS codebase (`genre_client._deezer()`,
+`walkman_album_normalize.py`'s "canonical Deezer tracklist" fetch) -- reused here to
+backfill Method B's one real gap (album name for a bare track link, and for every
+playlist-track item). Confirmed working: freeform `q=artist title` search (the
+`artist:"X" track:"Y"` advanced-syntax form returned 0 results against this API in
+testing -- freeform works, advanced syntax didn't), then `/album/{id}` gives
+`record_type` ("single" vs "album") + `nb_tracks` -- a clean, reusable signal to
+reject singles/remixes in favor of the real studio album, confirmed concretely
+(Deezer's top hit for "Shape of You" was the single, `record_type="single"`,
+`nb_tracks=1` -- the real album is "÷ (Divide)"). CAVEAT found live in this session's
+own prototype: a naive title-regex-only filter (reusing just the
+`catalog_fill_scoped._BAD_ALBUM`-style keyword list) is NOT enough to catch a
+same-named single -- the filter must actually check `record_type`/`nb_tracks`, not
+just the title text. The real implementation must use the structured field, not
+copy the regex-only heuristic uncritically.
+
+### Net comparison
+No single method is sufficient alone. B is the strongest primary source (real
+structured data, no auth) but has three concrete gaps: no album on bare tracks, no
+album on playlist items, and a hard 100-track playlist cap with no detection signal
+beyond "trackList length is suspiciously exactly 100." D closes the album gap (at the
+cost of one extra HTTP round-trip per track needing it) using a source this codebase
+already trusts. A is a reasonable byte-cheap pre-check but insufficient alone. C is
+not viable as a metadata source here, both empirically (network-blocked + garbage
+output) and structurally (no live knowledge of actual current playlist contents).
+The live repo (confirmed in the 2026-10-03 Task 41 investigation) already has real
+Spotify Developer credentials configured -- this entire B+D sandbox pipeline is a
+fallback/contingency path, not a replacement for the spotipy route, and should be
+tried second, not first, in the real implementation.
+
+Sandbox files (NOT part of the real src/ tree, nothing committed, nothing in the
+live repo modified): `<scratchpad>/link_sync_sandbox/spotify_link.py`,
+`methods.py`, `compare.py`.
+
+---
+
+## 2026-10-04 -- Task 41 build: Spotify Web API returning 403 for this app
+(live, external, not a code bug)
+
+While dry-run testing the newly-built `walkman_link_sync.py` against 3 real
+links (a track, an album, a playlist), EVERY spotipy call
+(`sp.track`, `sp.album`, `sp.playlist`) returned the same error:
+
+    403: Active premium subscription required for the owner of the app.
+    When the subscription status changes, it can take a few hours before
+    requests are allowed again.
+
+This is Spotify's own API responding this way for this app's registered
+credentials -- not an exception in our code, not a parsing bug. It means the
+registered developer app's OWNER account currently needs an active Premium
+subscription for these specific endpoints (`GET /v1/tracks/{id}`,
+`GET /v1/albums/{id}`, `GET /v1/playlists/{id}`) to work at all, independent
+of whatever scope/auth the end user granted.
+
+Net effect: `walkman_link_sync.py`'s automatic primary-then-fallback design
+(try spotipy, catch ANY exception, fall back to `spotify_scrape_fallback.
+resolve_link()`) absorbed this cleanly -- every dry-run still completed
+correctly via the fallback. But this means the fallback built in Task 43,
+originally framed as a contingency for "if we don't have the developer API,"
+is currently the ONLY working path for this feature, live, today. Not
+re-tested: whether the REST of this app's existing spotipy usage (the bulk
+`fetch_and_build()` / `current_user_playlists` / `current_user_saved_tracks`
+path used by the main sync pipeline) hits the same 403 -- those are different
+endpoints and this session did not check them. If this turns out to be
+affecting the main pipeline too, that is a separate, higher-priority
+investigation outside this feature's scope -- flagged here for visibility,
+not chased further this session.
+
+## 2026-10-04 -- Task 41 pre-build review: two real bugs caught before they shipped
+
+User asked explicitly to confirm playlist labeling and address any
+unaddressed issues from the planning docs before building Task 41. Two real
+(not hypothetical) bugs were found and fixed in this pass:
+
+1. **Blank-album folder-name bug.** `downloader.py` builds new album folder
+   names as a bare `f"{artist} - {album}"` with no guard for `album == ""`.
+   `spotify_scrape_fallback.resolve_link()` can legitimately return
+   `album == ""` whenever its Deezer backfill finds no confident match --
+   confirmed common in real testing (72-80% of tracks on two of three real
+   playlists tested). Left unfixed, this would have produced broken
+   `"Artist - "` device folders for a large fraction of fallback-resolved
+   playlist tracks. Fixed in `walkman_link_sync.sync_link()`: default
+   `album` to the track's own title when blank, before building
+   `track_map`. spotipy's primary path never produces a blank album, so this
+   guard is a no-op whenever the primary path succeeds.
+2. **Device-matcher regression caught by its own test.** While porting
+   `cli_runner.py`'s build-favorites-playlists-plan matching logic into
+   `walkman_link_sync._resolve_to_device()` (kept as a local copy rather than
+   an import, since the original is a private inline closure inside a much
+   bigger function), the leading-track-number strip
+   (`re.sub(r"^\d{1,3}\s+", "", bits[-1])`) was dropped. The new unit test
+   `test_resolve_to_device_matches_by_normalized_artist_title` failed
+   immediately against a realistically-named file
+   (`"Artist - Song - 01 Song.mp3"`), catching the regression before any real
+   run could silently fail to match tracks already on the device. Fixed.
+
+Both are logged in task_plan.md's Task 41 section with full detail.

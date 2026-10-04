@@ -229,6 +229,49 @@ def get_playlist_tracks(sp: spotipy.Spotify, playlist_id: str) -> list[dict]:
     return tracks
 
 
+# ---------------------------------------------------------------------------
+# Single-link lookups (link-paste sync -- Task 41)
+# ---------------------------------------------------------------------------
+
+def get_track(sp: spotipy.Spotify, track_id: str) -> dict:
+    """Returns a single track dict in the usual _parse_track() shape.
+    sp.track() already returns the track's full nested album object."""
+    return _parse_track(_sp_call(sp.track, track_id))
+
+
+def get_album_tracks(sp: spotipy.Spotify, album_id: str) -> list[dict]:
+    """Returns every track on an album, in the usual _parse_track() shape.
+    sp.album_tracks() items don't carry a nested album object (only the
+    album_type/release_date live on the album itself) -- fetch the album
+    once and stitch its fields onto each track before parsing, same
+    album-level-artist precedent downloader._download_full_album already
+    relies on for album_artist consistency."""
+    album = _sp_call(sp.album, album_id)
+    album_stub = {
+        "id": album["id"], "name": album["name"],
+        "album_type": album.get("album_type", ""),
+        "release_date": album.get("release_date", ""),
+        "images": album.get("images", []),
+        "artists": album.get("artists", []),
+    }
+    tracks = []
+    response = _sp_call(sp.album_tracks, album_id, limit=50)
+    while response:
+        for t in response["items"]:
+            t["album"] = album_stub
+            tracks.append(_parse_track(t))
+        response = _sp_call(sp.next, response) if response["next"] else None
+    return tracks
+
+
+def get_playlist_name(sp: spotipy.Spotify, playlist_id: str) -> str:
+    """Returns the playlist's display name. Raises SpotifyException (403/404)
+    for a private or deleted playlist -- call this before get_playlist_tracks
+    so a link-paste sync can report a loud, specific error instead of the
+    silent '0 tracks' that get_playlist_tracks gives the bulk-sync path."""
+    return _sp_call(sp.playlist, playlist_id, fields="name")["name"]
+
+
 def get_liked_songs(sp: spotipy.Spotify) -> list[dict]:
     """Returns parsed track dicts for all Liked Songs."""
     tracks   = []
@@ -300,6 +343,7 @@ def _parse_track(t: dict) -> dict:
         "is_liked":     False,
         "isrc":         isrc,
         "album_image":  album_image,
+        "duration_ms":  t.get("duration_ms", 0),
     }
 
 

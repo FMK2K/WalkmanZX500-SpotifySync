@@ -3086,6 +3086,16 @@ def _collect_missing_albums(
 # Full album download from TIDAL (album‑wise)
 # ---------------------------------------------------------------------------
 
+def _build_genre_by_title_lookup(missing_tracks: list) -> dict:
+    """normalized-title -> genre, for tracks that actually have one set.
+    Empty when no track was pre-resolved -- see the ponytail note at this
+    function's one call site in _download_full_album."""
+    return {
+        _norm_title(t.get("title", "")): t["genre"]
+        for t in missing_tracks if t.get("genre")
+    }
+
+
 def _download_full_album(
     album_info: dict,
     temp_root:  pathlib.Path,
@@ -3121,6 +3131,14 @@ def _download_full_album(
     album_artist = album_info["album_artist"]
     album_name   = album_info["album_name"]
     missing_count = album_info.get("missing_count", len(album_info.get("missing_tracks", [])))
+    # ponytail: the provider-rebuilt track dicts below always start with
+    # genre="" -- confirmed via Task 41 (walkman_link_sync.py) live testing
+    # that a caller pre-resolving genre via genre_client.enrich_metadata()
+    # got silently overwritten to blank here. Backfill by normalized-title
+    # lookup against the ORIGINAL track_map dicts; a caller that never
+    # pre-resolved genre (the normal bulk-sync path) sees unchanged "" ->
+    # "" behavior, since this dict is empty unless genre was actually set.
+    _genre_by_title = _build_genre_by_title_lookup(album_info.get("missing_tracks", []))
     canonical_album_artist = album_artist   # default; overridden below if TIDAL resolves
     downloaded_files: list = []
     album_tmp_dir: "pathlib.Path | None" = None
@@ -3278,6 +3296,8 @@ def _download_full_album(
             _mt.setdefault("album_image", _tidal_album_image)
             _mt.setdefault("release_year", release_year)
             _mt["album_artist"] = canonical_album_artist
+            if not _mt.get("genre"):
+                _mt["genre"] = _genre_by_title.get(_norm_title(_mt.get("title", "")), "")
             album_tracks.append(_mt)
     if best_album is not None:
         for t in tidal_tracks_list:
@@ -3294,7 +3314,7 @@ def _download_full_album(
                 "disc_number":  disc,
                 "duration_ms":  t.duration * 1000 if hasattr(t, "duration") else 0,
                 "isrc":         getattr(t, "isrc", ""),
-                "genre":        "",
+                "genre":        _genre_by_title.get(_norm_title(t.name), ""),
                 "release_year": release_year,
                 "album_image":  _tidal_album_image,  # MK8: cover art URL
                 "is_liked":     album_info.get("is_liked", False),  # propagate liked status

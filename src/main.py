@@ -785,6 +785,22 @@ class App(tk.Tk):
                          font=("Segoe UI", 7), wraplength=240, justify="left").pack(anchor="w", padx=4)
             return b
 
+        # ── Spotify Link Sync (Task 41) ──────────────────────────────────────
+        _section_label("🔗  Spotify Link Sync", FG_TEAL)
+
+        _tool_btn("Preview Spotify link (dry-run)",
+                  self._link_sync_preview_gui,
+                  FG_TEAL,
+                  desc="Paste a track/album/public-playlist link — shows what would be "
+                       "downloaded + tagged, downloads nothing")
+
+        _tool_btn("Sync Spotify link (EXECUTE)",
+                  self._link_sync_execute_gui,
+                  FG_ORANGE,
+                  desc="Downloads + tags + transfers just that link's tracks to the "
+                       "Walkman. Playlist links also push an .m3u8 (needs a device "
+                       "'Update database' rescan to appear, same as other playlists)")
+
         # ── 1. CACHE MANAGEMENT ─────────────────────────────────────────────
         _section_label("💾  Cache Management")
 
@@ -2248,6 +2264,36 @@ class App(tk.Tk):
         delegator, streaming into the CLI-mode viewer + main log. `tool_args`
         is [script.py, *flags]."""
         self._run_cli_mode(["run-tool", *tool_args], title, confirm_msg=confirm)
+
+    def _ask_spotify_link(self) -> str | None:
+        url = simpledialog.askstring(
+            "Sync Spotify Link",
+            "Paste a Spotify track / album / public playlist link:\n"
+            "e.g.  https://open.spotify.com/track/...  or  .../album/...  or  .../playlist/...",
+            parent=self,
+        )
+        return url.strip() if url else None
+
+    def _link_sync_preview_gui(self):
+        url = self._ask_spotify_link()
+        if not url:
+            return
+        self._run_tool_script(["walkman_link_sync.py", "--url", url, "--dry-run"],
+                               "Spotify Link Sync (dry-run)")
+
+    def _link_sync_execute_gui(self):
+        url = self._ask_spotify_link()
+        if not url:
+            return
+        self._run_tool_script(
+            ["walkman_link_sync.py", "--url", url],
+            "Spotify Link Sync (EXECUTE)",
+            confirm="This downloads and transfers this link's tracks to the Walkman "
+                    "(uses your Spotify login first, falls back to a no-API scraper if "
+                    "that fails). A playlist link also pushes an .m3u8 — you'll still "
+                    "need to trigger a device 'Update database' rescan afterward to see "
+                    "it, same as every other playlist sync in this app. Continue?",
+        )
 
     def _restar_favorites_gui(self):
         if not pathlib.Path("restar_merged.json").exists():
