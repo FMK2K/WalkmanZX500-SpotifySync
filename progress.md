@@ -5528,3 +5528,22 @@ categorize -> mislabel -> desplinter -> deluxe -> dedup scan -> favs plan
 desplinter/deluxe). Note: Task 44's duration path is NOT exercised by a
 dry-run (catalog-fill returns before run_downloads; the a/b/c completeness
 stage is skipped in dry-run) -- 44.7 live smoke remains open.
+
+**Dry-run result (attempt8) -- PARTIAL, killed by the harness low-memory
+reaper at 21:35 (system-wide; not restarted, per policy).**
+- Pass 1 COMPLETE (20:36-21:17, ~41 min, every stage exit 0):
+  "Pass 1 done -- 442 actionable item(s) remaining". album_normalize
+  --exhaustive covered 725 folders in ~24 min (the "hours per pass"
+  estimate from the ~10k device-dir count was wrong; real time ~41
+  min/pass => a full 3-pass dry-run is ~2h).
+- Pass 2 started 21:17 (loop machinery confirmed working: pass 1 -> 2
+  transition, per-pass actionable total), every stage exit 0 through
+  covers/year-backfill; killed mid-album_normalize (Burna Boy, 'A').
+  Pass 2 completeness: 8 artists with core-album gaps, 220 tracks.
+- FINDING: album_normalize's summary counters (renumbered/hard_deleted/
+  tag_fixed) only increment on --execute, so in a dry-run it reports 0
+  even though pass 1 PLANNED 397 REN + 30 DEL. Harmless for the loop
+  (dry-run always runs 3 passes; on --execute the counters = real fixes
+  made, so a no-op pass correctly reports 0) but dry-run pass totals
+  undercount normalize's planned work.
+- Still open: passes 2-3 end-to-end, cap at 3; 44.7 live smoke.
