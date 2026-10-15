@@ -4673,3 +4673,59 @@ above (ponytail -- smaller delta, same effect):
   =True, real+120s=False -- 6/6 PASS, ~0.5s per header pull. A
   constructed length mismatch stands in for a real mislabeled file.
 ### Status: DONE (44.1-44.7).
+
+## Task 46 (2026-10-15, PLANNING ONLY) -- reject wrong-track downloads
+Source: cont.79 review of GUI_Audit_10.15.26.txt. 13/124 "succeeded" downloads
+were a different song, then transferred under the REQUESTED name (so the
+mislabel stage manufactures new mislabels):
+  JACKBOYS->DUMBO, Outro->Automatic, Alan->Jean Claude, Lady Lady->Prone,
+  LIBRE->Boki "libre", Burger->JUGGERNAUT (x3, once/pass), P-Square Hey Mama /
+  Catch Your Fever / Woman (Bonus) / Nowhere To Go / Broke Land -> yt-dlp
+  "[Official Video]" of other songs.
+### Root causes (src/downloader.py)
+R1 `_deezer_search_track_url` (streamrip's resolver): `limit=1`, returns
+   items[0] blindly. Deezer's top hit for a short/generic title is often
+   another track by the same artist.
+R2 `_try_ytdlp`: `ytsearch1:` -> first YouTube result, no check.
+R3 waterfall (`downloader.py:2930`): accepts ANY collected file from any
+   provider -- no title/duration check. One choke point for all providers.
+### Plan (ponytail: 2 small changes + tests, no new deps)
+46.1 R1: `limit=10`; return the first item whose normalized title matches
+     (`_norm_title(_strip_feat(x))`, equal or containment either way) AND
+     artist matches; prefer the one nearest `duration_ms` when given (Deezer
+     returns `duration` in s). No match -> None -> streamrip skipped, waterfall
+     moves on. (Mirror the existing `_deezer_search_album_url` pattern.)
+46.2 R3: one gate before `return files, provider` at :2930 --
+     `_looks_like_requested(file, title, dur_ms)`: tag title (mutagen; fallback
+     filename stem minus "NN. Artist - " prefix) must match as in 46.1; if
+     dur_ms and file length known, |diff| <= max(15s, 15%). Reject -> log
+     "[Waterfall] REJECT wrong track", rmtree, try next provider. Do NOT call
+     `_provider_record_failure` (a search miss must not trip the circuit
+     breaker). If either normalized title is empty (non-Latin scripts --
+     `_norm_title` ascii-folds them away) skip the title test, duration only.
+     Covers R2 too, so no separate yt-dlp change.
+46.3 Give the gate a duration on the mislabel path: mislabel_redownload pending
+     entries carry no duration; pass duration_verify_report's `ref` seconds
+     as `duration_ms` into `cf._mk_track` (that IS the field that proved the
+     old file wrong, e.g. JACKBOYS ref=46s).
+46.4 Tests (tests/test_wrong_track_gate.py): the 13 real pairs above must be
+     rejected; real true-positives from the same log must pass (Obrigado,
+     "Zen Zen Zense (From Your Name) [feat. Josefine Wassler]", "(Explicit)"/
+     "(Radio Edit)"/"(Album Version)" suffixes, "Harold Melvin & The Blue
+     Notes" vs "and"). Mock Deezer JSON for 46.1. Full suite: 0 new failures
+     (skip test_mk39_phase_III -- MusicBee hang).
+46.5 Live check (no device writes): call the waterfall directly into a
+     scratchpad dir for the 13 cases; expect REJECT or the correct song.
+46.6 Device cleanup -- NEEDS USER APPROVAL (deletes): the ~11 wrong files this
+     run transferred (SD card/Music/JACKBOYS/01 JACKBOYS.mp3, Freddie Gibbs
+     Tonite Show/01 Outro.mp3, Masego Lady Lady, La sonorience LIBRE, Tyler
+     "Burger", P-Square x4-5). Get exact paths from the log, delete, let the
+     next audit pass re-fetch through the gate.
+### Known accepted risk
+Containment matching accepts remixes/alt versions whose title contains the
+requested one (e.g. "act ii date @ 8 (feat. Drake) [remix]" for "act ii: date
+@ 8"); the duration check catches it only when a ref duration exists.
+### Note
+None of the 11 tracks in mislabel_restar.json are in the mismatch list, so
+re-starring them is not blocked by this bug.
+### Status: PLANNED, awaiting approval.

@@ -5601,3 +5601,35 @@ plugged in); C: 82 GB free; real state/ has the inputs the sandbox
 lacked (mk35 policy, streaming cache, favorites plan, normalize tagfix
 state); duration_verify_report.json is empty (2B) -> first real sweep.
 GUI must be launched with anaconda base (.venv_spotiflac lacks spotipy).
+
+## Session: 2026-10-15 cont.79 — read the overnight GUI AUDIT log (GUI_Audit_10.15.26.txt)
+Real `--execute` run, 03:23 -> 09:09 (20753s ~5h46m), child exit 0, canary OK,
+every stage exit 0. Trail 4431 -> 548 -> 481: hit the 3-pass cap, did NOT converge.
+Pass 1 real work: catalog-fill 50 dl / 19 albums; duration sweep 549 suspects ->
+mislabel deleted 27 bad files, re-fetched 32/33 (11 favs -> mislabel_restar.json);
+normalize 731 folders: tag_fixed 3429, renumbered 430, hard-deleted 28 dupes;
+dedup 23 soft-deleted. Pass 2/3 normalize: 26+11 renumbers, 30+14 dupes deleted.
+FINDINGS (not fixed):
+1. WRONG-TRACK DOWNLOADS: 13/124 "succeeded" downloads are a different song, e.g.
+   JACKBOYS->DUMBO, Outro->Automatic, Alan->Jean Claude, Lady Lady->Prone,
+   LIBRE->Boki libre, Burger->JUGGERNAUT (x3, once per pass), P-Square catalog
+   tracks -> yt-dlp "[Official Video]" of other songs. File is then renamed to
+   the REQUESTED title on transfer => mislabel step manufactures new mislabels.
+   Waterfall accepts any streamrip/yt-dlp hit with no title/duration check.
+2. DESPLINTER STALL: ~355 split groups every pass; ~630 "COLLISION (left in place
+   for dedup)" per run, but dedup only plans 26/8/4 -> collisions never resolved;
+   this is most of the 481 residual. Also 5 MV-FAILED on Mac DeMarco Salad Days
+   (non-breaking-space filenames) every pass; 304-316 pinned; 139 cross-storage skipped.
+3. 3 dedup items fail every pass (Grizzly Bear New Moon = PROTECTED just-written;
+   Muni Long, Rainbow); Africa to the World added once.
+4. Transfer quorum UNTRUSTED fails: Brent Faiyaz WY@, Burna Boy 23 (every pass), Alchemist Alan.
+5. Favorites resolved 1980/2270 (was 2007 in Sept). Groq compound-mini 404 (AI fallback dead).
+- Groq FIXED (cont.79): groq/compound + compound-mini both decommissioned (404);
+  live /v1/models = gpt-oss-120b/20b, qwen/qwen3.8-27b. json_validate_failed was
+  a token-budget issue (gpt-oss reasons first). ai_helper: models -> qwen3.8-27b
+  primary, gpt-oss-20b fallback (120b dropped, still fails JSON at 512), new
+  _GROQ_MIN_TOKENS=512 floor (callers pass 128/256; test_groq passed 20). Live:
+  test_groq ok + all 5 slots valid JSON. Groq-touching test files 268F/167P
+  before == after, identical FAILED set. AI year answers are unreliable
+  ("Burger": 2011-2019 across calls; real = 2013).
+- Task 46 (wrong-track gate) PLANNED in task_plan.md.

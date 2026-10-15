@@ -262,13 +262,20 @@ _GROQ_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions"
 # tool-use capable) so it's the quality tier; compound-mini is fast (~1.1s)
 # so it covers both the "reliable fallback" and "fast last resort" tiers —
 # there's no third distinct tier available right now.
+# 2026-10-15: groq/compound + compound-mini decommissioned too (404). Live
+# /v1/models now offers gpt-oss-120b/20b + qwen/qwen3.8-27b; all three pass
+# json_object mode 3/3 — the old json_validate_failed was a TOKEN BUDGET
+# issue (gpt-oss spends tokens reasoning first; 120b fails even at 150).
+# Hence _GROQ_MIN_TOKENS. qwen is fastest (~0.2s) and OK at 60 tokens.
+# gpt-oss-120b left out: still json_validate_failed on real prompts at 512.
 _GROQ_MODELS = {
-    "groq_llama70b":  "groq/compound",
-    "groq_mixtral":   "groq/compound-mini",
-    "groq_llama8b":   "groq/compound-mini",
-    "groq2_llama70b": "groq/compound",        # secondary key slot
-    "groq2_llama8b":  "groq/compound-mini",
+    "groq_llama70b":  "qwen/qwen3.8-27b",
+    "groq_mixtral":   "openai/gpt-oss-20b",
+    "groq_llama8b":   "openai/gpt-oss-20b",
+    "groq2_llama70b": "qwen/qwen3.8-27b",     # secondary key slot
+    "groq2_llama8b":  "openai/gpt-oss-20b",
 }
+_GROQ_MIN_TOKENS = 512
 
 
 def _groq_call(
@@ -303,7 +310,7 @@ def _groq_call(
     try:
         payload = {
             "model": model,
-            "max_tokens": max_tokens,
+            "max_tokens": max(max_tokens, _GROQ_MIN_TOKENS),
             "temperature": temperature,
             # MK13 FIX-A: Use `prompt` directly — NOT context_block.
             # context_block is for Claude Sonnet (system/user split) and GPT-4o
@@ -383,7 +390,7 @@ def test_groq() -> dict:
     try:
         payload = {
             "model": model,
-            "max_tokens": 20,
+            "max_tokens": _GROQ_MIN_TOKENS,
             "temperature": 0.0,
             # MK13 FIX-B: Groq json_object mode requires the word "json" in messages.
             # Previous prompt 'Reply with {"status":"ok"}' had no literal "json".
