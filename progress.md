@@ -5572,3 +5572,32 @@ kill + HKCU DisableAutoplay (same as a GUI launch).
   counters 0 in dry-run (known, see cont.76) -> undercounted in the trail.
 - Still unverified: early-stop on a 0-actionable pass, which only an
   --execute run can show.
+
+## Session: 2026-10-15 cont.78 — prep for an OVERNIGHT GUI audit (--execute)
+GUI AUDIT button = `_spiral_run("audit")` -> child `cli_runner.py audit`
+(no --dry-run => REAL run), same code path the sandbox dry-runs used. GUI
+child env does NOT set WALKMAN_ADB_NO_RESTART -- deliberately left that way
+for unattended runs (auto adb restart can recover; cont.73 saw a restart
+need no re-auth).
+
+**Change (user chose via AskUserQuestion): duration_verify + mislabel_fix
+now run on pass 1 ONLY** (`_pass_num == 1`). On --execute each pass ran
+`duration_verify.py sweep --fresh` (~2h est: ~11.8k header pulls at
+~0.5s + Deezer for ~3.8k groups; never timed inside the loop, dry-runs
+skip it) -> ~4h saved. User's literal pick was "resume (non-fresh) on
+passes 2-3", but reading duration_verify.sweep(): non-fresh KEEPS the
+prior report and appends, and mislabel_redownload matches by
+artist+title -- so pass 2 would delete the good replacement pass 1
+fetched and re-fetch it (track lost if that re-fetch fails). Pass-1-only
+gives the same time saving without that hazard; pass 1's fresh sweep
+already covers every group. New tests/test_spiral_pass1_only_stages.py
+(mocked orchestrator: sweep/categorize/mislabel x1, desplinter x3);
+confirmed it FAILS on the old code (sweep x3). Full suite 662F/670P vs
+baseline 662F/664P (+5 Task 44, +1 new) -> 0 regressions.
+
+Overnight readiness checked: PC on AC -> sleep/hibernate never, USB
+selective suspend off (on BATTERY it sleeps after 180s -- must stay
+plugged in); C: 82 GB free; real state/ has the inputs the sandbox
+lacked (mk35 policy, streaming cache, favorites plan, normalize tagfix
+state); duration_verify_report.json is empty (2B) -> first real sweep.
+GUI must be launched with anaconda base (.venv_spotiflac lacks spotipy).

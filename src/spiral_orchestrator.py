@@ -294,7 +294,14 @@ class SpiralOrchestrator:
             # .json that the mislabel_fix stage below consumes. The sweep is
             # resumable and slow (hours) — run it before mislabel_fix so the
             # re-download stage acts on fresh flags.
-            if "duration_verify" in self._stages and not self._cancel[0]:
+            # 2026-10-15 (user direction, overnight GUI audit): duration_verify
+            # + mislabel_fix run on PASS 1 ONLY. The --fresh sweep is ~2h
+            # (~11.8k header pulls) so 3x would add ~4h, and pass 1 already
+            # covers every group. A resumed (non-fresh) sweep on pass 2+ is NOT
+            # safe: it keeps pass 1's report entries, and mislabel_redownload
+            # matches by artist+title -- so it would delete the good
+            # replacement pass 1 just fetched and re-fetch it again.
+            if "duration_verify" in self._stages and not self._cancel[0] and _pass_num == 1:
                 # --fresh on a real run: catalog_scoped just added files, so the
                 # per-group done-flags from a prior sweep are stale. On a dry run
                 # skip the (hours-long, device-heavy) sweep and just re-categorize
@@ -306,7 +313,7 @@ class SpiralOrchestrator:
                     "Categorize duration suspects -> pending", "duration_verify_categorize.py",
                     extra=["--write-pending"], exec_flag=None)
 
-            if "mislabel_fix" in self._stages and not self._cancel[0]:
+            if "mislabel_fix" in self._stages and not self._cancel[0] and _pass_num == 1:
                 stats["mislabel_fix"] = self._run_tool(
                     "Mislabel redownload", "mislabel_redownload.py",
                     exec_flag=None, dry_flag="--dry-run")
