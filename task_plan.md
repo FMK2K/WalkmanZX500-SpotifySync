@@ -4646,7 +4646,7 @@ build time, this is a plan, not a diff)
       deliberately-staged mislabeled file (if one can be found/constructed
       safely) gets correctly treated as absent.
 
-### Status: BUILT 2026-10-14 (cont.76) -- 44.1-44.6 done, 44.7 pending
+### Built 2026-10-14 (cont.76); 44.7 verified cont.77 -- see end
 Built in the audit sandbox first, then ported. Deviations from the sketch
 above (ponytail -- smaller delta, same effect):
 - 44.1: `title_keys` stays a `set`; a PARALLEL `AlbumEntry.title_files`
@@ -4667,4 +4667,9 @@ above (ponytail -- smaller delta, same effect):
   `has_track_as_flac` (format check, not presence), downloader:3342
   (already_any only affects failed-download accounting there).
 - 44.6: tests/test_device_library_duration.py (5 tests).
-- [ ] 44.7 live smoke still open (needs a known mislabeled device file).
+- [x] 44.7 live smoke 2026-10-14 22:50 (cont.77): read-only script
+  (sandbox smoke_task44.py) on 6 random real device files (mp3/flac/m4a,
+  bulk-scan-built library, 3,902 folders): text-only=True, real length
+  =True, real+120s=False -- 6/6 PASS, ~0.5s per header pull. A
+  constructed length mismatch stands in for a real mislabeled file.
+### Status: DONE (44.1-44.7).

@@ -5547,3 +5547,28 @@ reaper at 21:35 (system-wide; not restarted, per policy).**
   made, so a no-op pass correctly reports 0) but dry-run pass totals
   undercount normalize's planned work.
 - Still open: passes 2-3 end-to-end, cap at 3; 44.7 live smoke.
+
+## Session: 2026-10-14/15 cont.77 — 44.7 live smoke + FULL 3-pass audit dry-run COMPLETE
+**44.7 (read-only, sandbox smoke_task44.py):** 6/6 random real device
+files (mp3/flac/m4a) -- text-only=True, real length=True, real+120s=False.
+Task 44 DONE. See task_plan.md Task 44.
+
+**Audit dry-run attempt 9 (sandbox, WALKMAN_ADB_NO_RESTART=1) -- COMPLETE,
+22:51 -> 00:40, 6529s (~1h49m).** Launched in a separate visible pwsh
+window (Tee to sandbox dryrun_attempt9.log) at the user's request, which
+also kept it out of the harness low-memory reaper that killed attempt 8.
+Sandbox confinement checked first: config BASE/STATE/REPORTS/LOG/ROOT all
+resolve inside the sandbox; only out-of-tree effects are preflight's adb
+kill + HKCU DisableAutoplay (same as a GUI launch).
+- 51 tool-stage calls, ALL exit 0; 0 tracebacks; canary OK.
+- spiral_pass_trail = [443, 443, 443]: pass 1 -> 2 -> 3 then stopped at
+  the _MAX_SPIRAL_PASSES=3 cap, as designed. Identical totals are correct
+  for a dry-run (nothing changes between passes).
+- 443 = desplinter 381 split groups + catalog-fill 54 tracks (20 PARTIAL
+  albums, 0 absent; e.g. Tyler CHROMAKOPIA +11/14, Mr. Morale +8/19) +
+  8 deluxe_merge/fav_upgrade. mislabel 0 -- note the sandbox state/ has
+  no duration_verify_report.json, so that 0 is partly a sandbox artifact.
+- album_normalize: 725 folders/pass, planned REN/DEL lines but summary
+  counters 0 in dry-run (known, see cont.76) -> undercounted in the trail.
+- Still unverified: early-stop on a 0-actionable pass, which only an
+  --execute run can show.
