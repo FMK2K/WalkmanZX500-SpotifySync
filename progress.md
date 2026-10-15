@@ -5051,3 +5051,480 @@ fully built and live-verified end to end, including the new duration-
 mismatch guard catching real cases in production use. Task 44 (has_track()
 duration-awareness for the whole app) scoped, not started. Nothing
 committed this entire session -- no commit request from user yet.
+
+--- cont.63 (2026-10-04): sandbox -- large-playlist fix + retry loop, both validated, NOT in real repo yet ---
+User: French Afrobeats playlist has 246 real tracks, only 42 loaded on the
+Walkman -- fix this for large playlists, in the sandbox first. Also
+suggested a recursive retry-until-converged loop.
+
+Split the problem into its two real causes (confirmed separately, not
+assumed): (1) the 100-track embed-page cap makes tracks 101-246 invisible
+(known); (2) of the 100 seen, only 42 matched post-transfer even though
+downloader reported downloaded=139/failed=0 -- a MATCHING gap, not a
+download-failure gap (one concrete cause found: a nested R2/7_7 _ 24_24/
+folder path the matcher did not expect).
+
+Fix 1 (sandbox-verified with real data): tested sp.playlist()/
+sp.playlist_items() directly -- both 403, confirmed dead end for a cleaner
+primary-path pagination fix. Instead: search Deezers keyless API for a
+same-named playlist mirror, VERIFY via track overlap before trusting it
+(several decoys exist with different track counts), then use Deezers own
+properly-paginated playlist-tracks endpoint. Real result: found + verified
+Deezer playlist 15657876443 (246 tracks, 0.80 overlap), recovered all 246.
+
+Fix 2 (sandbox-verified control flow): sync-until-converged retry loop
+with stall detection + an iteration cap. Evaluated honestly against the
+real runs own numbers: would have retried NOTHING for this specific run
+(0 reported download failures), so its a real but separate defensive
+layer, not a fix for the match-rate gap. 3 test cases pass (immediate
+success, one-retry success, permanently-unavailable track stops at the
+stall instead of burning the full budget).
+
+Both prototypes live only in <scratchpad>/link_sync_sandbox/
+(large_playlist.py, retry_loop.py) -- nothing in the real repo touched.
+Full writeup in findings.md.
+
+STATUS: both fixes validated in the sandbox, neither built for real yet.
+Flagged honestly that neither alone (nor both together) fully explains
+42/246 -- the match-rate gap also needs Task 44 or a sturdier
+_resolve_to_device() folder heuristic. Awaiting user go-ahead to build.
+
+--- cont.64 (2026-10-04): sandbox integration test of Fix 1, real link, full pass ---
+Ran a full resolve_link()-shaped integration test (sandbox only) against
+the real French Afrobeats link: existing capped Method B resolve -> detect
+100-cap -> verified Deezer-mirror lookup -> swap in full tracklist. Result:
+ok=True, source=deezer-mirror (overlap=0.80), 246/246 tracks, 0 missing
+album/duration/cover-art across ALL 246 (better completeness than the
+original per-track Deezer-backfill method, since Deezers playlist-tracks
+endpoint already returns full album+cover+duration per track for free).
+Still sandbox-only (scratchpad/link_sync_sandbox/test_large_playlist_
+integration.py) -- nothing in the real repo touched.
+
+--- cont.65 (2026-10-04): Task 45 -- large-playlist Deezer mirror + matcher fix, built + running for real ---
+User asked to build both (large-playlist cap fix + folder-matching gap)
+and run it for real on the device.
+
+Diagnosed the match-rate gap FOR REAL first (not assumed): ran the old
+matcher against the live device, dumped every unmatched track, checked
+each ones real on-device filename directly. Found TWO concrete bugs:
+(1) album_completeness._norm() drops accented characters instead of
+folding them (Compliqué->compliqu but Complique->complique -- different
+keys), confirmed on 4 real pairs; (2) on-device filenames titles often
+carry a (feat. X) suffix the resolved title lacks, never stripped before
+comparing. walkman_dedup.py already has both fixes built (_norm does real
+ASCII-fold, _strip_feat already exists) -- reused rather than reinvented.
+
+Fix applied + measured live, same playlist, before vs after: 42/100 ->
+90/100 matched. Remaining 10: 5 are the duration-guard correctly rejecting
+already-confirmed mislabels (working as designed), 5 are genuine alternate-
+edition titles (remixes/edits) -- not chased further, diminishing returns.
+
+Ported the sandbox Deezer-mirror fix into spotify_scrape_fallback.py for
+real (_deezer_playlist_mirror + _fetch_full_deezer_playlist), wired in
+BEFORE the expensive per-item backfill loop so a verified hit skips ~100
+wasted calls. 3 new tests + all 25 across both files pass.
+
+Real dry-run with BOTH fixes: 246 total tracks (not 100), 102 already on
+device (would retag), 144 would download. Known mislabel cases correctly
+still route to DOWNLOAD not wrongful retag.
+
+Launched REAL EXECUTE (144 downloads + 102 retags) in the background --
+big job, likely 30+ min. Awaiting completion.
+
+--- cont.66 (2026-10-04): Task 45 REAL EXECUTE complete -- VERIFIED on device ---
+Full combined run finished: downloaded=196/failed=0/transfer_ok=196
+across 125 albums + 102 retagged in place. RESULT: 236/246 tracks matched
+on the real device (up from 42/246 at session start) -- confirmed by
+adb wc -l on the real M3U8 (237 lines = header + 236 tracks, 18323 bytes,
+fresh timestamp). The previously-failing accent/feat-suffix cases (Merveille
+- Compliqué, RnBoi - MON BEBE, DJ Kawest - Chouchou (feat...)) are now
+confirmed present in the M3U8 by content inspection.
+
+Pulled the Merveille - Compliqué file and verified tags directly: title=
+Compliqué, album=Identité -- accents preserved correctly (first check hit
+a console-encoding display artifact on my end, re-checked with proper
+UTF-8 stdout and confirmed the actual tag data was always correct).
+
+Remaining 10/246 unmatched are ALL duration-guard rejections of confirmed
+mislabeled device files (Dadju-Donne-moi laccord, Tayc-Ny pense plus,
+Dadju-Mafuzzy Style, Naima-Désolé, Naza-Loin de moi, Kikimoteleba-Tigini,
+Aya Nakamura-Baby, Mauvais djo-Pilé, + others) -- working as designed, not
+a gap. User still needs to trigger a device "Update database" rescan to
+see the playlist, same manual step as always.
+
+STATUS: Task 45 complete, built + fully live-verified. 246-track playlist
+goes from 42 to 236 matched tracks on the real device.
+
+--- cont.67 (2026-10-04): README Part XIII -- Spotify Link Sync documented ---
+Added Part XIII to README.md (same human-facing "what to click" style as
+Part XII): what the feature is + the 2 new GUI buttons, how resolution
+works (primary spotipy, currently-live scrape fallback due to the ongoing
+403), what you get (immediate genre, cover art, blank-album guard, retag-
+in-place for partial coverage, large-playlist Deezer-mirror support,
+duration-mismatch guard), and known rough edges (the external API
+restriction, the duration-guard-vs-alternate-edition distinction, Task 44
+flagged as the separate whole-app follow-up). No code changes this turn.
+
+--- cont.68 (2026-10-12): sandbox review -- does the audit line clean up dupes/mislabels/completeness/order? ---
+User asked to copy the codebase into a sandbox and review whether the
+audit pipeline actually cleans up (1) dupes incl. cross-filetype, (2)
+mislabels + missing labels, (3) incomplete albums/playlists, (4) out-of-
+order tracks. Copied src/tests/docs/planning files (not state/logs/data/
+archive) into scratchpad/audit_review_sandbox/, ran 3 parallel read-only
+review forks against it.
+
+Headline finding, confirmed 3x independently: "audit" spiral mode (the
+GUI AUDIT ONLY button) only does tag/genre/cover/year backfill
+({tag,audit,covers,year_backfill}) -- it runs NONE of dedup, mislabel-fix,
+album-normalize, completeness, or favsync. All of those live only in
+curate/full modes. Full per-topic findings + the _STAGE_MATRIX written to
+findings.md 2026-10-12.
+
+Concrete findings per topic: (1) dedup IS cross-format-aware by design
+(key is artist/album/title text only, no extension) with a FLAC>WAV>M4A>
+MP3>OGG keep-rule, hard vs soft delete differs by entry point; found a
+stale code comment in prune_before_sync() claiming "audit will catch
+those later" which is false given audit never runs dedup. (2) missing-
+label backfill is automatic in audit mode; mislabel detection (wrong song
+under right tags) is a SEPARATE pass (duration_verify -> categorize ->
+mislabel_redownload, fully automatic end-to-end) that only runs in
+curate/full -- audit mode does zero audio verification. (3) album/
+playlist completeness is real (downloads/writes M3U8s, not just reports)
+but split across completeness(download/full) and catalog_scoped(curate/
+full) with different trigger conditions; smart playlists confirmed still
+dead. (4) track-order fix uses album_normalize --exhaustive (catches
+scrambled tags even with clean filenames) but only in curate/full.
+
+STATUS: read-only review complete, nothing in the real repo touched
+(sandbox only, as asked), no code changes. Net message to user: audit
+alone does not do what they likely assumed; curate/full is the real
+cleanup pass for 3 of the 4 concerns.
+
+--- cont.69 (2026-10-12): fixed the stale comment + unified format-rank table (real repo) ---
+Fixed both items from the audit-line review, in the real repo (review
+itself was sandbox-only, this follow-up fix is real).
+
+1. walkman_dedup.prune_before_sync() docstring: replaced the misleading
+"audit will catch those later" line with a precise correction naming
+which spiral modes (reorganize/curate/full) actually run dedup_soft/
+prune_during_audit, and that plain audit mode never does.
+
+2. Format-rank unification -- turned out bigger than first estimated.
+On closer inspection there was no literal duplicate in
+walkman_album_normalize.py (it imports dm._QUAL from walkman_deluxe_merge,
+a THIRD, intentionally-coarser 3-tier table also shared with
+walkman_fav_upgrade.py -- left that alone, different scope, not touched).
+The REAL bug was WITHIN walkman_dedup.py itself: build_delete_list_from_
+snapshot() carried its own stale local FORMAT_RANK dict that pre-dated
+and contradicted this same files OWN "corrected codec hierarchy per CTO
+directive" fix (_format_rank/_FORMAT_PREFERENCE, MK14) -- the stale dict
+ranked wav 2nd-best (should be worst) and mp3 above ogg (should be
+reversed). Fixed by making build_delete_list_from_snapshot() use the
+already-correct module-level _format_rank() instead of its own copy.
+
+3 new regression tests (wav-vs-m4a, mp3-vs-ogg, flac-still-wins) --
+all pass. Confirmed via git-stash-compare that the one pre-existing
+test_mk39_1_l2_dedup_safety.py failure (env-var test-isolation issue) is
+unrelated and identical with or without this change.
+
+STATUS: both fixes complete, tested, real repo. Nothing committed yet.
+
+--- cont.70 (2026-10-13): 2 real sandbox dry-runs on the live device, audit vs curate ---
+Ran both dry-runs for real (sandbox code, real device), sequentially in
+one background job per the ADB/MTP serial-access safety constraint already
+documented in this codebase. Both got killed partway by the harness low-
+memory reaper (system-wide, unrelated to either command) -- audit --dry-run
+had already finished in full on this attempt; curate --dry-run got most of
+the way through before being killed mid-post-rebalance-covers-pass.
+
+Dry Run 1 (audit, complete, 1312s): 400 art-less files/171 albums,
+938 year-less files/473 albums. Nothing else -- empirically confirms the
+earlier code review (audit mode really does only tag/genre/cover/year).
+
+Dry Run 2 (curate, partial but rich): desplinter found 381 split album
+groups / 716 planned moves; deluxe_merge found 7 folders to merge incl. a
+real cross-edition duplicate on Naza "Loin de moi" (the SAME track this
+sessions playlist sync separately flagged via the duration-mismatch guard
+-- two independent mechanisms agreeing); device dedup scan found 16
+inferior-format dupes + several TRACK_NUMBER_CONFLICT deferrals correctly
+left for report-only. Caught a REAL bug live: walkman_fav_upgrade.py
+fails (exit 1) because it looks for .dedup_plan.json but the preceding
+scan step writes .dedup_log.json -- a genuine filename-contract mismatch
+between two adjacent stages, not fixed, flagged for the user. Artist-
+completeness and duration_verify both reported "0" but with an important
+caveat each (missing engagement-signal data; the real sweep is skipped on
+dry-run by design) -- 0 means "not actually checked", not "clean".
+Killed before reaching album_normalize/favsync, so no result yet for the
+track-order and playlist concern areas specifically.
+
+Full writeup in findings.md. Nothing committed. Not retrying automatically
+per the harness note -- will resume only if asked.
+
+--- cont.71 (2026-10-13): fixed fav_upgrade filename bug + extended audit mode to cover all 4 concerns ---
+User: fix the fav_upgrade bug, make audit mode genuinely address dupes/
+mislabels/completeness/order, flag anything else affecting library quality,
+then finish dry run 2.
+
+Fix A (walkman_dedup.py, real repo): root cause was DEEPER than a filename
+mismatch -- _write_dedup_plan_json() wrote to Path("./.dedup_plan.json"),
+relative to the subprocess CWD (<repo>/src/, per _run_tool cwd=SRC_DIR),
+never <repo>/state/ where walkman_fav_upgrade.py actually looks (ROOT=
+.../state). The file WAS always being written, silently, just in the wrong
+directory (the write is wrapped in a swallow-everything try/except logged
+only at debug level). Fixed by using config.BASE_DIR, matching the sibling
+journal_path two lines above in the same __init__. 1 new regression test
+(asserts the file lands in BASE_DIR, not cwd) -- passes.
+
+Fix B (spiral_orchestrator.py, real repo): extended _STAGE_MATRIX["audit"]
+from {tag,audit,covers,year_backfill} to that UNION curates full stage set
+MINUS storage_rebalance (a capacity concern, not a quality one) --
+catalog_scoped, duration_verify, mislabel_fix, desplinter, deluxe_merge,
+dedup_soft, fav_upgrade, album_normalize, favsync all added. Verified no
+other self.mode== gating exists elsewhere that would block this (grepped,
+zero hits) -- the _STAGE_MATRIX membership check is the only gate. 3 new
+tests (audit now has all 9 new stages + still has the original 4; audit ==
+curate|{tag,audit,covers,year_backfill} - {storage_rebalance}; other modes
+unchanged) -- pass. REAL CONSEQUENCE flagged in code comment + here: audit
+mode is no longer a quick ~20min pass -- a real (non-dry) run will now take
+as long as curate (hours), since it inherits the hours-long duration_verify
+sweep + full album_normalize --exhaustive pass. This is the deliberate
+trade-off the user asked for (coverage over speed for this mode); "download"
+mode remains the quick genre/cover/year-only option.
+
+Both fixes git-stash-compared against the dedup/spiral/fav_upgrade test
+subset: 36 failed/22 passed (without fixes) -> 31 failed/27 passed (with) --
+fewer failures, consistent with the fixes closing real gaps, not breaking
+anything. 24 pre-existing unrelated collection errors unchanged (known
+baseline).
+
+Launched the extended audit --dry-run for real (sandbox copy refreshed to
+match the fixed repo, device confirmed connected) -- this now covers all 4
+original concern areas in one run, superseding the need to separately
+"finish dry run 2" (curate). Could take a long time (album_normalize
+--exhaustive touches the whole library). Not auto-retrying if the same
+background low-memory kill recurs -- will report and wait if so.
+
+--- cont.72 (2026-10-13): first verification run -- confirmed Fix A works, found + fixed a SECOND fav_upgrade bug ---
+First extended-audit --dry-run run completed (433s, fast) but mid-run the
+device physically disconnected (adb showed "NOT connected" partway through --
+external/hardware, this projects own well-documented USB/MTP flakiness, not
+something I caused) -- everything after that point found "0 files" and
+exited trivially, so that part of the run wasnt a meaningful test.
+
+BEFORE the disconnect: CONFIRMED Fix A (the .dedup_plan.json BASE_DIR path
+fix) actually works -- the exists() check that used to fail no longer did.
+But this exposed a SECOND, different, pre-existing bug in the same
+function: walkman_fav_upgrade.py also reads favorites_playlists_plan.json
+UNCONDITIONALLY (no exists() guard) -- and that file is only built by the
+favsync stage, which runs LATER in the same pipeline. Real ordering gap,
+not something my audit-mode extension introduced (same bug already existed
+in curates stage order, just never surfaced/noticed before).
+
+Fixed both parts: (1) spiral_orchestrator.py -- added a second
+prerequisite call ("Rebuild favorites/playlists plan (for fav-upgrade)")
+right before fav_upgrade runs, same "build what I need right before I need
+it" pattern already used for the dedup-scan prerequisite one line above.
+Deliberately did NOT reorder the LATER favsync block itself -- that one
+correctly runs last so its M3U8s reflect post-reorganize paths; fav_upgrade
+only needs to know which files are favorited, not their final paths, so a
+pre-reorganize plan is fine for its narrower purpose. (2) walkman_fav_
+upgrade.py -- added a PLAN.exists() guard mirroring its own existing
+DEDUP_PLAN.exists() pattern, so a missing prerequisite fails gracefully
+instead of a raw traceback, as defense-in-depth.
+
+Also clarified: the "Spotify local-data export not found" error in the
+first run was a SANDBOX-ONLY artifact (I deliberately excluded data/ from
+the sandbox copy for size) -- not a real bug. Copied data/ into the
+sandbox for this next run so the verification is actually complete.
+
+1 new regression test (PLAN.exists() guard) -- passes, 5/5 total across
+the 3 fix-related test files. Device recovered from another offline-state
+blip via adb kill-server/start-server (no reauth needed this time).
+
+Launched a fresh extended audit --dry-run with both fixes + full sandbox
+data. Awaiting completion.
+
+--- cont.73 (2026-10-13): device connection unstable, 3 drops in a row -- paused, not retrying blindly ---
+Second verification attempt failed fast (2s) at the pipelines own Rev 0
+canary safety check -- tag_roundtrip pulled 0B from a real file despite
+adb devices showing "device" (authorized). Canary correctly aborted before
+touching the library (working as designed). Checked immediately after:
+device back to "offline" again.
+
+This is now 3 connection drops in a row this session (offline -> recovered
+-> offline again -> 0-byte-read canary fail -> offline again) despite
+adb kill-server/start-server recovering the ADB SESSION each time -- the
+underlying USB/MTP link itself appears unstable right now. This matches
+this projects own documented prior root cause for this exact symptom class
+(physical USB cable/port issue, fixed historically by a cable/port swap,
+per memory). Not something a software retry reliably fixes.
+
+NOT retrying blindly again -- asked the user to check the physical
+connection (cable/port, maybe try a different port) before the next
+attempt. Both code fixes remain compile-clean + unit-tested + git-stash-
+compared regression-safe regardless of device state; Fix A was already
+LIVE-confirmed working in the first (partial) run before that connection
+dropped. Fix B (the ordering fix) has NOT yet been live-exercised end-to-
+end due to this connectivity issue -- high confidence from code review +
+the consistent pattern with Fix A, but not yet device-verified.
+
+## Session: 2026-10-13 cont.74 — fav_upgrade + audit-mode-extension both
+LIVE-confirmed (run be02p1jww, exit 0); user asked for a repeat run that
+minimizes ADB restarts (each one re-triggers the on-device "Allow USB
+debugging/data transfer?" prompt) and maxes artist-completeness's time
+budget while narrowing it to a real "select few" favorite+frequently-
+listened artists.
+
+**Code changes this round (all compile-clean, git-stash-compared, 0
+regressions — see findings.md for the full writeup):**
+- `walkman_dedup._bulk_device_scan()`: `timeout` is now a parameter
+  (default still 120) instead of hard-coded — the one bulk `ls -lR` scan
+  inside artist-completeness-report was hitting this wall, not the
+  per-artist Deezer loop.
+- `cli_runner.py artist-completeness-report`: new `--scan-timeout=N` flag
+  wired to the above.
+- `album_completeness.rank_followed_artists()`: now blends in a
+  `play_score` term from `streaming_history.load()`'s existing
+  recency-weighted `priority_score`, aggregated per artist (/10 scale so
+  it tempers rather than swamps the liked/saved signal). Graceful
+  fallback to liked/saved-only scoring if streaming history is
+  unavailable.
+- `spiral_orchestrator.py`: the catalog_scoped block's completeness call
+  changed from `--top=60` to `--top=12 --scan-timeout=900` — a real
+  "select few," ranked on favorite-ness AND listening frequency, with the
+  scan given 900s instead of 120s to actually finish instead of timing
+  out.
+- Added a `WALKMAN_ADB_NO_RESTART` opt-out env var, checked at the three
+  live auto-kill-server-and-restart self-heal sites that run during a
+  normal pipeline pass: `device_index.py` (MK17 Patch 3, the one most
+  likely to fire mid-audit), `adb_transfer.py`'s push-recovery path, and
+  `walkman_storage_rebalance.py`'s `_sh()` retry (not reachable in audit
+  mode, gated anyway for consistency). Default behavior (restart IS
+  attempted) is unchanged everywhere else; this run sets the env var so
+  none of the three restart the daemon even once.
+
+Launching the repeat dry-run now with `WALKMAN_ADB_NO_RESTART=1` set for
+the subprocess tree. (First launch attempt used `cli_runner.py curate
+--mode=audit`, which is wrong -- mode is positional, `--mode=audit` is
+silently dropped by the `--` arg filter, so it ran `curate` not `audit`.
+Caught immediately from the log, stopped via TaskStop, relaunched
+correctly as `cli_runner.py audit --dry-run`. Also had to copy
+`.streaming_scores_cache.json` into the sandbox's state/ -- the sandbox
+had no raw streaming-history export AND no cache, so play_score was 0 for
+every artist on the first correct-mode attempt; real repo's cache copied
+over, confirmed real nonzero play_score values on relaunch, e.g. Cochise
+play_score=115 despite 0 saved albums -- entered the top-12 purely on
+listening frequency, which is exactly the point of the change.)
+
+## Session: 2026-10-13 cont.75 — user noticed the audit "spiral" isn't
+actually a spiral for the part that matters: asked to confirm, then asked
+to move the dupes/mislabels/completeness/order tool-chain INSIDE the
+spiral with a genuine "repeat until clean" motif, across the whole thing.
+
+**Confirmed (code read, not guessed):** the real Rev 0-3 mechanism
+(`cohort_classifier.classify()` + `_run_revolution()`) is a one-shot,
+3-tier CONFIDENCE escalation for genre/tagging only (low/medium/high risk,
+each cohort run exactly once) -- not a re-run-wider-and-wider loop. The
+actual dupes/mislabels/completeness/order work (catalog_scoped,
+duration_verify, mislabel_fix, desplinter, deluxe_merge, dedup_soft,
+fav_upgrade, album_normalize, favsync) was a flat, one-shot sequential
+tool chain bolted on AFTER Rev 3 (2026-09-06), never looped, never
+re-checked its own output.
+
+**User decision (asked via AskUserQuestion, both read as "go big"):**
+dry-run loops a fixed number of passes too (not just --execute), despite
+every pass finding identical results (no state actually changes without
+--execute) -- purely to exercise/time the loop machinery. And: loop the
+WHOLE chain including catalog_scoped (completeness) and favsync, not just
+the narrower "defect-fixing" subset. Reinforced mid-turn: "making sure
+that our entire audit spiral follows th[e] 'repeat until clean' motif."
+
+**Implementation (`spiral_orchestrator.py`):**
+- `_run_tool()` now captures and returns full stdout (`{"returncode",
+  "stdout"}`), not just the exit code -- needed so the pass loop can read
+  back each stage's own already-printed summary line instead of inventing
+  a second machine-readable output format per script.
+- New `SpiralOrchestrator._actionable_count(stdout)` classmethod: sums
+  every known "N remaining" pattern found in a stage's captured stdout
+  (catalog-fill's "N track(s) to fetch", mislabel's "bad files to delete:
+  N", desplinter's "split album groups: N", deluxe_merge's "N folder
+  groups to merge", fav_upgrade's "N upgrade pairs", album_normalize's
+  hard_deleted_dupes/tag_fixed/renumbered). Stages with no such line
+  (artist-completeness-report itself, favsync, covers/year_backfill --
+  idempotent backfills, not defect counts) contribute 0; they still run
+  every pass (per user direction) but never drive the loop.
+- The entire tool-stage block (previously ~210 lines run once, flat) is
+  now the body of a `for _pass_num in range(1, _MAX_SPIRAL_PASSES + 1)`
+  loop. `_MAX_SPIRAL_PASSES = 3` -- a hard safety cap either way, logged
+  with the real cost: each pass re-scans the whole device multiple times
+  over (one `ls -lR` per stage that needs one), so looping multiplies an
+  already hours-long audit run, not free. On `--execute`, a pass that
+  sums to 0 actionable items stops the loop early -- genuinely "repeat
+  until clean". On dry-run it always runs the full 3 passes regardless
+  (per user's explicit choice), since nothing changes between passes to
+  converge toward. `stats["spiral_pass_trail"]` records the per-pass
+  totals for visibility.
+- Updated the module docstring and the `_STAGE_MATRIX` header comment
+  (both previously said the tool stages "run once... in list order",
+  which is what the user caught as stale/wrong).
+- New `tests/test_spiral_pass_loop.py` (3 tests) unit-tests
+  `_actionable_count()` against real summary-line text pulled from this
+  session's own live run output. Full regression subset re-run:
+  33 failed/36 passed after vs. 33 failed/33 passed immediately before
+  (the +3 is exactly the new test file) -- same 24 pre-existing collection
+  errors both times, zero regressions.
+
+**Hit one real bug while writing this**, caught before it shipped: a
+Python-heredoc script used to auto-reindent/wrap the ~210-line block
+produced a line with a literal two-character `\n` (backslash + letter n)
+instead of an actual newline, from a JSON/shell/Python triple-escaping
+mismatch -- would have been a SyntaxError. Caught by reading the file
+back with `repr()` on each line (not trusting the editor's rendering) and
+fixed directly by restructuring that one expression to avoid the
+backslash-continuation entirely.
+
+**Not yet live-verified end-to-end.** The in-flight verification run from
+cont.74 (background task bqyy2n6cx) was launched BEFORE this change, on
+the old flat-chain code -- letting it finish rather than killing it, since
+it's deep into album_normalize --exhaustive and already surfacing real
+findings (e.g. confirmed live track-REORDER events: 1da Banton's "Original
+Vibe Machine" tracks 01/02 renumbered to 05/06 against the real Deezer
+tracklist -- concrete "order" fixing, not hypothetical). Next step once it
+completes: a fresh run against the NOW-current code (restart-minimization
++ narrowed/frequency-weighted completeness + the new pass loop all
+together) to confirm the loop itself actually converges/caps as designed.
+
+## Session: 2026-10-14 cont.76 — Task 44 built (sandbox-first), fresh audit dry-run, commit
+User asked: add Task 44 to the sandbox spiral audit, run a fresh audit
+dry-run in the sandbox, commit everything -- all within 3h (20:22-23:20).
+
+**Task 44 (duration-aware has_track) -- built, see task_plan.md Task 44
+status for the per-subtask writeup + deviations.** Applied to the sandbox
+(prior session's scratchpad/audit_review_sandbox, src/ was identical to
+the repo) via one assert-guarded replacement script, then the SAME script
+applied to the repo -- the 4 touched files were confirmed byte-identical
+sandbox vs repo afterwards. Files: device_library.py, walkman_link_sync.py,
+downloader.py, album_completeness.py; new tests/test_device_library_
+duration.py (5 tests).
+
+**Regression check (full suite, sandbox-with vs repo-without):**
+663F/668P vs 662F/664P, 28 collection errors both. The +5 tests are the
+new file (all pass). The single extra failure, test_mk35_cto::
+test_q4_policy_dsl, is a SANDBOX artifact (its state/ lacks
+mk35_default_policy.json; passes in the repo) -> 0 regressions.
+Had to --ignore tests/test_mk39_phase_III.py on both sides: its T13
+launches a REAL MusicBee.exe subprocess and hangs forever (pre-existing,
+unrelated; killed the stuck MusicBee child).
+
+**Fresh audit dry-run (sandbox, WALKMAN_ADB_NO_RESTART=1) -> 
+dryrun_attempt8.log, launched 20:36.** User chose (AskUserQuestion) to
+run it fully exhaustive and let it run past the 3h window rather than
+narrow it: album_normalize --exhaustive was measured at ~3.6s/folder in
+attempt7 (269 folders in 16 min) against ~10k device dirs, i.e. hours per
+pass x 3 forced dry-run passes. Pass 1 every pre-normalize stage exit 0
+by 20:52 (completeness top-12 -> filter -> catalog-fill -> duration
+categorize -> mislabel -> desplinter -> deluxe -> dedup scan -> favs plan
+-> fav_upgrade -> covers -> year backfill -> covers 2 -> pre-normalize
+desplinter/deluxe). Note: Task 44's duration path is NOT exercised by a
+dry-run (catalog-fill returns before run_downloads; the a/b/c completeness
+stage is skipped in dry-run) -- 44.7 live smoke remains open.

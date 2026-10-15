@@ -69,7 +69,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import adb_transfer as adb
-import album_completeness as ac
 import config
 import downloader
 import genre_client as gc
@@ -114,33 +113,8 @@ def resolve(kind: str, sid: str, force_fallback: bool = False) -> tuple[dict, st
     return fallback.resolve_link(kind, sid), "scrape-fallback"
 
 
-def _local_duration_s(path: Path) -> float | None:
-    """Real audio duration in seconds, read from the file itself (not a
-    tag) -- or None if unreadable."""
-    try:
-        import mutagen
-        m = mutagen.File(path)
-        return float(m.info.length) if m and m.info and m.info.length else None
-    except Exception:
-        return None
-
-
-def _duration_matches(local_s: float | None, expected_ms: int) -> bool:
-    """True when local_s is close enough to expected_ms to be confident
-    it's the same recording, not a same-titled mislabel/cover/remix/wrong
-    song sharing the title text. Mirrors duration_verify_categorize.py's
-    reasoning rather than inventing a new tolerance scheme (that file's own
-    documented incident: "Brent Faiyaz 'Rolling Stone' was actually The
-    Weeknd's track of the same title"). Fails OPEN (returns True) when
-    either duration is unknown -- a missing signal should never block an
-    otherwise-good text match, it just means this check didn't get a vote;
-    duration_verify.py's own periodic sweep remains the deeper, authoritative
-    check for anything that slips through here."""
-    if not expected_ms or local_s is None:
-        return True
-    expected_s = expected_ms / 1000.0
-    tolerance = max(10.0, expected_s * 0.08)
-    return abs(local_s - expected_s) <= tolerance
+# Task 44: moved to device_library so has_track() can share them.
+from device_library import _local_duration_s, _duration_matches  # noqa: E402
 
 
 def _device_duration_matches(ref: dict, track: dict) -> bool:
@@ -191,13 +165,25 @@ def _resolve_to_device(tracks: list[dict]) -> list[dict]:
         title = re.sub(r"^\d{1,3}\s+", "", bits[-1]).strip() if bits else stem
         artist = bits[0] if len(bits) >= 3 else ""
         ref = {"storage": f["storage"], "parts": parts, "filename": f["filename"]}
+        # wd._norm() (not a plain lower+strip-punctuation norm) is required
+        # here: confirmed live on this exact playlist that a naive normalizer
+        # drops accented characters instead of folding them to ASCII
+        # ("Compliqué" -> "compliqu", "Complique" -> "complique" -- two
+        # DIFFERENT keys for the same word), which was silently eating most
+        # of this project's French-titled tracks. wd._strip_feat() closes
+        # the second real miss found alongside it: the on-device filename's
+        # title segment often carries a "(feat. X)" collaborator credit the
+        # resolved Spotify/Deezer title doesn't (or vice versa) -- stripping
+        # it from both sides before comparing is what the project's own
+        # dedup code already does for the same reason.
+        title_key = wd._norm(wd._strip_feat(title))
         for guess in {artist, album_folder}:
             if guess:
-                index.setdefault((ac._norm(guess), ac._norm(title)), ref)
+                index.setdefault((wd._norm(guess), title_key), ref)
 
     resolved = []
     for t in tracks:
-        key = (ac._norm(t["artist"]), ac._norm(t["title"]))
+        key = (wd._norm(t["artist"]), wd._norm(wd._strip_feat(t["title"])))
         hit = index.get(key)
         entry = {"artist": t["artist"], "title": t["title"]}
         if hit and _device_duration_matches(hit, t):

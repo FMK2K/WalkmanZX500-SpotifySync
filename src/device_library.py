@@ -213,6 +213,57 @@ def _fuzzy_title_in(title: str, title_keys: "set[str]") -> bool:
     return False
 
 
+def _local_duration_s(path) -> float | None:
+    """Real audio duration in seconds, read from the file itself (not a
+    tag) -- or None if unreadable."""
+    try:
+        import mutagen
+        m = mutagen.File(path)
+        return float(m.info.length) if m and m.info and m.info.length else None
+    except Exception:
+        return None
+
+
+def _duration_matches(local_s: float | None, expected_ms: int) -> bool:
+    """True when local_s is close enough to expected_ms to be confident
+    it's the same recording, not a same-titled mislabel/cover/remix/wrong
+    song sharing the title text. Mirrors duration_verify_categorize.py's
+    reasoning rather than inventing a new tolerance scheme (that file's own
+    documented incident: "Brent Faiyaz 'Rolling Stone' was actually The
+    Weeknd's track of the same title"). Fails OPEN (returns True) when
+    either duration is unknown -- a missing signal should never block an
+    otherwise-good text match, it just means this check didn't get a vote;
+    duration_verify.py's own periodic sweep remains the deeper, authoritative
+    check for anything that slips through here."""
+    if not expected_ms or local_s is None:
+        return True
+    expected_s = expected_ms / 1000.0
+    tolerance = max(10.0, expected_s * 0.08)
+    return abs(local_s - expected_s) <= tolerance
+
+
+def _device_file_duration_ok(entry: "AlbumEntry", filename: str, expected_s: float) -> bool:
+    """Task 44: header-only pull of one device file + duration check.
+    Fails open on any pull/read problem (a transport hiccup must never turn
+    a real match into a re-download)."""
+    import shutil
+    import tempfile
+    tmp = pathlib.Path(tempfile.mkdtemp())
+    try:
+        import config
+        hdr = tmp / filename
+        ok = mtp.read_file_header_from_device(
+            entry.parts, filename, hdr, config.DEVICE_NAME, entry.storage,
+        )
+        if not (ok and hdr.exists()):
+            return True
+        return _duration_matches(_local_duration_s(hdr), int(expected_s * 1000))
+    except Exception:
+        return True
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def _title_keys(raw_stem: str) -> list[str]:
     """
     Return multiple normalised lookup keys for a filename stem so we can
@@ -258,6 +309,10 @@ class AlbumEntry:
     # Normalised title keys for every track file in this folder.
     # Used to confirm album identity when artist+album names are ambiguous.
     title_keys:   set = field(default_factory=set)
+
+    # Task 44: title key -> real on-device filename, for header pulls.
+    # Empty for entries rebuilt from a pre-Task-44 cache (=> text-only).
+    title_files:  dict = field(default_factory=dict)
 
     # True if the folder prefix looks like a download-tool stamp.
     is_junk:      bool = False
@@ -322,6 +377,13 @@ class AlbumEntry:
             if k in self.title_keys:
                 return True
         return False
+
+    def find_title_file(self, title: str) -> Optional[str]:
+        """Real filename of the file matching 'title', or None if unknown."""
+        for k in _title_keys(title):
+            if k in self.title_files:
+                return self.title_files[k]
+        return None
 
     def match_score(self, artist: str, album: str) -> int:
         """
@@ -491,6 +553,8 @@ class DeviceLibrary:
             for k in _title_keys(pathlib.Path(filename).stem):
                 entry.title_keys.add(k)
                 lib._all_title_keys.add(k)
+                if not ef.get("_synthetic"):
+                    entry.title_files.setdefault(k, filename)
 
         return lib._finish_build(folders)
 
@@ -654,8 +718,14 @@ class DeviceLibrary:
 
         return best
 
-    def has_track(self, artist: str, album: str, title: str) -> bool:
+    def has_track(self, artist: str, album: str, title: str,
+                  expected_duration_s: float | None = None) -> bool:
         """
+        Task 44: when expected_duration_s is given, a text match inside an
+        album folder is also confirmed by a header-only pull of that file's
+        real duration; a mismatch (mislabeled file) returns False so the
+        caller re-fetches.  None (the default) = text-only, unchanged.
+
         Return True only if:
           1. A folder matching (artist, album) exists on the device, AND
           2. That folder contains a file whose normalised title matches 'title'.
@@ -667,7 +737,17 @@ class DeviceLibrary:
         """
         entry = self._find_best_entry(artist, album)
         if entry is not None:
-            return entry.contains_title(title)
+            if not entry.contains_title(title):
+                return False
+            fn = entry.find_title_file(title) if expected_duration_s else None
+            if fn and not _device_file_duration_ok(entry, fn, expected_duration_s):
+                log.info(
+                    f"[DeviceLibrary] '{fn}' text-matches '{title}' but its "
+                    f"duration != {expected_duration_s:.0f}s -- treating as absent"
+                    .encode("ascii", "replace").decode("ascii")
+                )
+                return False
+            return True
 
         # No album folder found — fall back to global title presence check.
         # This is intentionally conservative: it only fires when there is
@@ -821,6 +901,7 @@ class DeviceLibrary:
                         "ext":      ext,
                         "_folder":  entry.folder_name,
                         "_tk":      tk,
+                        "_file":    entry.title_files.get(tk),
                     })
         dst = pathlib.Path(cache_path)
         tmp = dst.with_suffix(".tmp")
@@ -868,8 +949,9 @@ class DeviceLibrary:
                 device_files.append({
                     "storage":  r.get("storage", ""),
                     "parts":    r.get("parts", []),
-                    "filename": tk + ext,
+                    "filename": r.get("_file") or tk + ext,
                     "ext":      ext,
+                    "_synthetic": not r.get("_file"),
                 })
             lib = cls.from_scan(device_files)
             log.info(

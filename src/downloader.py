@@ -3019,7 +3019,9 @@ def _collect_missing_albums(
             title  = t.get("title", "")
             album_id = t.get("album_id")
 
-            if dev_lib.has_track(artist=artist, album=album, title=title):
+            _dur_ms = t.get("duration_ms") or 0
+            if dev_lib.has_track(artist=artist, album=album, title=title,
+                                 expected_duration_s=_dur_ms / 1000 or None):
                 continue
 
             if not album_id:

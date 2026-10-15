@@ -3560,3 +3560,84 @@ cache tags). The per-gap contract and the checklist to close each one are in
 ---
 
 *End of Part XII.*
+
+---
+
+# Part XIII — Paste a Spotify Link (2026-10-04)
+
+A new, smaller feature alongside the full-library pipeline above: paste one
+Spotify track, album, or public playlist link and sync just that, without
+running a full sync. Two new buttons in the Tools panel — **🔗 Spotify Link
+Sync** section, near the top — "Preview Spotify link (dry-run)" and "Sync
+Spotify link (EXECUTE)". Same thing is available from the command line:
+`python cli_runner.py run-tool walkman_link_sync.py --url "<link>" [--dry-run]`.
+
+## 98. How it resolves a link
+
+Primary path: your own Spotify login (the same OAuth this app already uses
+everywhere else). **As of this writing, Spotify's Web API is returning
+`403: Active premium subscription required for the owner of the app` for
+every track/album/playlist request this app's registered developer app
+makes** — an external platform restriction, not a bug in this tool. In
+practice this means every link-paste sync falls back automatically to a
+no-developer-API path that reads Spotify's public `/embed/` page instead —
+seamless, you don't have to do anything, but worth knowing the fallback is
+currently load-bearing, not a rarely-used backup. If Spotify's restriction
+lifts, the primary path resumes automatically, no config change needed.
+
+## 99. What you get, and what's new since the first version
+
+- Genre is resolved **immediately**, not left blank for a later audit pass —
+  the same lookup the rest of the app uses, just run before the file lands.
+- Cover art, title, artist, album, year, and track number are all written at
+  download time.
+- A single with no real parent album gets its album field defaulted to its
+  own title, instead of producing a broken `"Artist - "` folder name.
+- A playlist link also writes a `.m3u8` to the device — same manual **⋮ →
+  Update database** rescan every other playlist sync in this app already
+  needs (see §96) before it actually shows up.
+- **Already-have-some-of-it albums/playlists are filled in properly, not
+  left stale.** A track already on the Walkman isn't silently skipped the
+  way the main pipeline's presence check would skip it — it's pulled,
+  re-tagged with the same fresh metadata a new download would get, and
+  pushed back. Paste an album link after you've only ever had one song off
+  it, and that one song gets corrected instead of sitting there forever
+  with whatever (possibly blank-genre) tags it originally had.
+- **Large playlists (more than 100 tracks) are no longer silently
+  truncated.** Spotify's public embed page hard-caps at 100 tracks with no
+  way to request more. For anything bigger, this tool searches Deezer for
+  a matching mirror playlist (a lot of popular playlists are cross-posted)
+  and *verifies* it's really the same one — by comparing a sample of
+  tracks, never trusting the name alone, since differently-curated
+  same-named playlists do exist — before using its full tracklist instead.
+  Verified live on a real 246-track playlist: recovered all 246, not just
+  the first 100.
+- **A same-titled wrong recording doesn't get mistaken for a real match.**
+  Before trusting that a device file is really the track it looks like by
+  name, this checks the file's actual audio duration against the track's
+  known length. A cover, remix, or unrelated song sharing a title gets
+  treated as genuinely missing (and re-downloaded) instead of being
+  silently accepted or — worse — having its tags overwritten with the
+  wrong song's metadata. Confirmed catching real cases on a live playlist.
+
+## 100. Known rough edges
+
+- Spotify's API restriction (§98) is on Spotify's side; nothing to fix here
+  until it lifts.
+- A few tracks on any given playlist can still come back unmatched after a
+  sync. Check the log: `"... Treating as NOT present ..."` means the
+  duration guard correctly rejected a same-titled file that wasn't really
+  the right recording (working as intended, not a bug) — those get
+  re-downloaded, not just skipped. A smaller remainder are genuine
+  alternate editions (a different remix or edit sharing the base title)
+  this tool deliberately doesn't try to force-match.
+- The matching improvement in this Part only covers this feature's own
+  code. The main pipeline's full-library sync has the same kind of
+  presence-check blind spot (it can't tell a same-titled wrong file from
+  the real one either) — closing that for the whole app is a separate,
+  larger, scoped-but-not-yet-built piece of work (see `task_plan.md`
+  Task 44).
+
+---
+
+*End of Part XIII.*

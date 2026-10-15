@@ -521,7 +521,7 @@ def main() -> int:
     #    + tracklists come from Deezer's public API (no auth) rather than
     #    Spotify's (currently 403'ing account-wide, an app-owner-level
     #    restriction) -- see album_completeness.py module note.
-    #    Usage: python cli_runner.py artist-completeness-report [--top=N] [--min-score=N]
+    #    Usage: python cli_runner.py artist-completeness-report [--top=N] [--min-score=N] [--scan-timeout=N]
     if mode == "artist-completeness-report":
         try:
             import config as _cfg
@@ -531,18 +531,26 @@ def main() -> int:
 
             top_n = 40
             min_score = 0
+            # 2026-10-13: the one bulk `adb shell ls -lR` device scan below
+            # (not the per-artist Deezer loop) is what was hitting a hard
+            # 120s wall on a slow/contended USB link. Overridable so this
+            # stage can be given real room to finish instead of failing out.
+            scan_timeout = 120
             for a in sys.argv:
                 if a.startswith("--top="):
                     top_n = int(a.split("=", 1)[1])
                 elif a.startswith("--min-score="):
                     min_score = int(a.split("=", 1)[1])
+                elif a.startswith("--scan-timeout="):
+                    scan_timeout = int(a.split("=", 1)[1])
 
             ranked = _ac.rank_followed_artists(min_score=min_score)
             log.info(f"[ArtistCompleteness] {len(ranked)} followed artist(s) with any "
                      f"engagement signal (of 255 total followed) — checking top {top_n}")
             for i, e in enumerate(ranked[:top_n], 1):
                 log.info(f"[ArtistCompleteness]   #{i:<3} {e['artist']:<30} "
-                         f"liked={e['liked']:<3} saved_albums={e['saved_albums']}")
+                         f"liked={e['liked']:<3} saved_albums={e['saved_albums']:<3} "
+                         f"play_score={e.get('play_score', 0)}")
 
             # 2026-09-06: keep the flat (norm_album -> {titles}) index — it
             # unions EVERY folder that maps to an album name, so a split album
@@ -553,7 +561,7 @@ def main() -> int:
             # "- 2019 Remaster") stop inflating the "missing" count.
             import device_library as _devlib
             _fz = _devlib._fuzzy_norm_title
-            files, _sizes = _wd._bulk_device_scan(_wd._default_storages())
+            files, _sizes = _wd._bulk_device_scan(_wd._default_storages(), timeout=scan_timeout)
             dev_by_album: dict = {}
             for f in files:
                 parts = f["parts"]

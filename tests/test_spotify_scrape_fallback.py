@@ -96,3 +96,74 @@ def test_deezer_album_lookup_returns_none_when_no_real_album_found(monkeypatch):
 
     monkeypatch.setattr(ssf.requests, "get", fake_get)
     assert ssf._deezer_album_lookup("Ed Sheeran", "Shape of You") is None
+
+
+class _Resp:
+    def __init__(self, payload):
+        self._payload = payload
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return self._payload
+
+
+def test_deezer_playlist_mirror_picks_verified_candidate_over_decoy(monkeypatch):
+    # Two same-genre decoys with different track counts/content, plus the
+    # real mirror -- must not just trust the top search hit by name alone.
+    search_resp = {"data": [
+        {"id": 1, "title": "French Afrobeats", "nb_tracks": 155},
+        {"id": 2, "title": "French Afrobeats 🇫🇷🔥", "nb_tracks": 246},
+    ]}
+    pages = {
+        1: {"data": [{"artist": {"name": "Someone Else"}, "title": "Unrelated Song"}]},
+        2: {"data": [{"artist": {"name": "R2"}, "title": "RUINART"},
+                     {"artist": {"name": "AMARIA BB"}, "title": "Touch me"}]},
+    }
+
+    def fake_get(url, params=None, timeout=None):
+        if url.endswith("/search/playlist"):
+            return _Resp(search_resp)
+        pid = int(url.rsplit("/", 2)[1])
+        return _Resp(pages[pid])
+
+    monkeypatch.setattr(ssf.requests, "get", fake_get)
+    known = [("R2", "RUINART"), ("AMARIA BB", "Touch me")]
+    mirror = ssf._deezer_playlist_mirror("French Afrobeats 🇫🇷🔥", known, overlap_threshold=0.6)
+    assert mirror is not None
+    assert mirror["id"] == 2
+    assert mirror["_verified_overlap"] == 1.0
+
+
+def test_deezer_playlist_mirror_returns_none_when_nothing_overlaps(monkeypatch):
+    search_resp = {"data": [{"id": 1, "title": "French Afrobeats", "nb_tracks": 155}]}
+    page_resp = {"data": [{"artist": {"name": "Totally"}, "title": "Different Song"}]}
+
+    def fake_get(url, params=None, timeout=None):
+        return _Resp(search_resp if url.endswith("/search/playlist") else page_resp)
+
+    monkeypatch.setattr(ssf.requests, "get", fake_get)
+    known = [("R2", "RUINART"), ("AMARIA BB", "Touch me")]
+    assert ssf._deezer_playlist_mirror("French Afrobeats", known) is None
+
+
+def test_fetch_full_deezer_playlist_paginates_past_100(monkeypatch):
+    page1 = {"data": [{"id": i, "title": f"T{i}", "artist": {"name": "A"},
+                        "album": {"title": "Alb", "id": 1}, "duration": 180}
+                       for i in range(100)], "next": "more"}
+    page2 = {"data": [{"id": 100, "title": "T100", "artist": {"name": "A"},
+                        "album": {"title": "Alb", "id": 1}, "duration": 200}]}
+
+    calls = []
+
+    def fake_get(url, params=None, timeout=None):
+        calls.append(params["index"])
+        return _Resp(page1 if params["index"] == 0 else page2)
+
+    monkeypatch.setattr(ssf.requests, "get", fake_get)
+    tracks = ssf._fetch_full_deezer_playlist(999)
+    assert len(tracks) == 101
+    assert calls == [0, 100]
+    assert tracks[-1]["title"] == "T100"
+    assert tracks[-1]["duration_ms"] == 200_000

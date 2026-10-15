@@ -1429,7 +1429,7 @@ def _attempt_push_with_recovery(
                 "daemon not running" in stderr_text
                 or "cannot connect to daemon" in stderr_text
                 or "failed to get feature set" in stderr_text
-            ):
+            ) and not os.environ.get("WALKMAN_ADB_NO_RESTART"):
                 log.warning(
                     f"  [ADB/Recovery] daemon dead — restarting and retrying "
                     f"push of {filename!r}"

@@ -143,20 +143,31 @@ class DeviceIndex:
                 # MK17 Patch 3: try restarting the adb server before the
                 # final attempt.  This catches the daemon-died state
                 # (LOG_16_1 evidence) before declaring the index dead.
-                log.info(
-                    "[Index] Attempting adb server restart before final retry..."
-                )
-                try:
-                    _adb_cmd(["kill-server"], timeout=5, check=False)
-                except Exception:
-                    pass
-                import time as _time
-                _time.sleep(1.0)
-                try:
-                    _adb_cmd(["start-server"], timeout=10, check=False)
-                except Exception:
-                    pass
-                _time.sleep(0.5)
+                # 2026-10-13: on some devices a kill-server re-pairs the ADB
+                # key and re-triggers the "Allow USB debugging?" on-device
+                # prompt every time -- WALKMAN_ADB_NO_RESTART=1 skips this
+                # self-heal (the plain retry/backoff above still runs) for a
+                # run where minimizing restarts matters more than this
+                # recovery path.
+                import os as _os
+                if _os.environ.get("WALKMAN_ADB_NO_RESTART"):
+                    log.info("[Index] WALKMAN_ADB_NO_RESTART set — skipping "
+                             "adb server restart, retrying as-is")
+                else:
+                    log.info(
+                        "[Index] Attempting adb server restart before final retry..."
+                    )
+                    try:
+                        _adb_cmd(["kill-server"], timeout=5, check=False)
+                    except Exception:
+                        pass
+                    import time as _time
+                    _time.sleep(1.0)
+                    try:
+                        _adb_cmd(["start-server"], timeout=10, check=False)
+                    except Exception:
+                        pass
+                    _time.sleep(0.5)
 
         # MK17 Patch 3: fallback to a shallower scan (max-depth 1) when
         # the deep scan returns no output but ADB is otherwise alive.

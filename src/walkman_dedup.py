@@ -728,12 +728,17 @@ _AUDIO_EXTS = {".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wav",
                ".aiff", ".aif", ".ape", ".wv", ".wma", ".dsf", ".dff"}
 
 
-def _bulk_device_scan(storages: list) -> tuple:
+def _bulk_device_scan(storages: list, timeout: int = 120) -> tuple:
     """
     Task 35 — one `adb shell ls -lR <mount>/<subdir>` per storage root
     (≈10-15s total for the whole ~23k-file library) instead of ~23k
     per-file `stat` calls that never finished. Same technique as
     scratchpad/fast_scan.py, folded into the engine.
+
+    2026-10-13: `timeout` is now a parameter, not a hard-coded 120 — the
+    artist-completeness scan (cli_runner.py --scan-timeout) hit this wall
+    live on a slow/contended USB link while every other caller's 120s
+    default keeps working fine, so only that caller needs to raise it.
 
     Returns (files, sizes):
       files  — [{"storage","parts","filename","ext","track_number"}, ...]
@@ -783,7 +788,7 @@ def _bulk_device_scan(storages: list) -> tuple:
     for storage, subdir, mount in _roots:
         scan_root = _pp.join(mount, subdir) if subdir else mount
         out = _adb._adb_cmd(
-            ["shell", "ls", "-lR", scan_root], timeout=120, check=False
+            ["shell", "ls", "-lR", scan_root], timeout=timeout, check=False
         ) or ""
         if not out.strip():
             continue
@@ -2311,7 +2316,19 @@ class DedupEngine:
           - truncation_dupe  — folders differ only by length suffix
           - other            — anything else (operator should inspect closely)
         """
-        plan_path = Path("./.dedup_plan.json")
+        # 2026-10-13: this used to be Path("./.dedup_plan.json") -- relative
+        # to the PROCESS'S CWD, not the repo. Every standalone-script caller
+        # runs with cwd=config.SRC_DIR (see spiral_orchestrator._run_tool),
+        # so the file was always written to <repo>/src/.dedup_plan.json,
+        # never <repo>/state/ where walkman_fav_upgrade.py's ROOT actually
+        # looks (ROOT = .../state) -- confirmed live: fav_upgrade always
+        # failed with "no .dedup_plan.json" right after a scan that DID
+        # write one, just to the wrong directory, silently (the write
+        # itself is wrapped in a try/except that only logs at debug level
+        # on failure, so this was invisible in normal run output). Matches
+        # self.journal_path's own BASE_DIR-relative convention two lines
+        # below in __init__.
+        plan_path = Path(getattr(config, "BASE_DIR", ".")) / ".dedup_plan.json"
         entries = []
         for c in plan.candidates:
             try:
@@ -2444,7 +2461,15 @@ def build_delete_list_from_snapshot(snap_path=None) -> list:
         log.warning(f"[Dedup/Snapshot] Cannot load {snap_path}: {e}")
         return []
 
-    FORMAT_RANK = {".flac": 5, ".wav": 4, ".m4a": 3, ".aac": 3, ".mp3": 2, ".ogg": 1}
+    # 2026-10-12: this used to carry its own local FORMAT_RANK dict
+    # (flac=5, wav=4, m4a=aac=3, mp3=2, ogg=1) that pre-dated and
+    # contradicted the module-level _format_rank()/_FORMAT_PREFERENCE
+    # "corrected codec hierarchy per CTO directive" fix above (line ~1441)
+    # -- that fix deliberately ranks wav WORST (it's uncompressed, not a
+    # real candidate for "best rip") and m4a/aac above mp3; the local
+    # table here ranked wav 2nd-best and mp3 above m4a/aac, i.e. backwards
+    # on both points. Unified onto the one authoritative table instead of
+    # keeping a second, stale copy.
 
     # Index by cache_key (artist|title)
     by_key: dict = defaultdict(list)
@@ -2461,9 +2486,11 @@ def build_delete_list_from_snapshot(snap_path=None) -> list:
         if len(entries) < 2:
             continue
 
-        # Sort: best format first, then longest duration (most complete)
+        # Sort: best format first, then longest duration (most complete).
+        # _format_rank() is LOWER-is-better (list index); negate it so this
+        # tuple keeps its original HIGHER-is-better, reverse=True shape.
         entries.sort(key=lambda e: (
-            FORMAT_RANK.get(e.get("ext", "").lower(), 0),
+            -_format_rank(e.get("ext", "").lower()),
             int(e.get("duration") or 0),
         ), reverse=True)
 
@@ -2480,7 +2507,7 @@ def build_delete_list_from_snapshot(snap_path=None) -> list:
             best_stor  = best.get("storage", "sd")
             e_stor     = e.get("storage",    "sd")
 
-            if FORMAT_RANK.get(e_ext, 0) < FORMAT_RANK.get(best_ext, 0):
+            if _format_rank(e_ext) > _format_rank(best_ext):
                 reason = f"inferior-format ({e_ext} < {best_ext})"
             elif e_ext == best_ext and best_stor != e_stor:
                 reason = f"cross-storage dup (keeping sd-card copy)"
@@ -2690,7 +2717,15 @@ def prune_before_sync(mode: Optional[str] = None) -> dict:
     Default delete mode is HARD — this is the pre-sync aggressive pass that
     frees space before transfer.  Zero-length and inferior-format candidates
     only; metadata-completeness requires file pulls which we avoid at this
-    stage (audit will catch those later via prune_during_audit).
+    stage.
+
+    2026-10-12 correction: this does NOT mean every run gets a second,
+    softer pass for free. prune_during_audit() (dedup_soft) only runs in
+    spiral modes "reorganize"/"curate"/"full" (see spiral_orchestrator.py
+    _STAGE_MATRIX) — plain "audit" mode's stage set is just
+    {tag, audit, covers, year_backfill} and never calls it. A caller that
+    only ever runs "audit" (or "download") sees metadata-completeness
+    candidates skipped here and never revisited.
     """
     effective_mode = (mode or _mode_from_config()).lower()
     if effective_mode == "off":

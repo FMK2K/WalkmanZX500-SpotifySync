@@ -96,6 +96,85 @@ def _artist_match(query_artist: str, candidate_artist: str) -> bool:
     return q in c or c in q or (bool(overlap) and len(overlap) / max(len(q_tok), 1) >= 0.5)
 
 
+def _deezer_playlist_mirror(playlist_name: str, known_tracks: list[tuple[str, str]],
+                             min_tracks: int = 101, overlap_threshold: float = 0.6) -> dict | None:
+    """Search Deezer for a same-named playlist with MORE than min_tracks
+    tracks, to work around the embed page's 100-track hard cap (confirmed
+    empirically -- offset/page query params are silently ignored, no fix
+    exists on the Spotify side of this). Several same-genre, differently-
+    curated decoys commonly exist under near-identical names (confirmed
+    live: one real case had a 155-track and a 507-track decoy alongside
+    the real 246-track mirror) -- NEVER trust the name match alone. Verifies
+    by comparing (artist,title) overlap of the candidate's first 15 tracks
+    against `known_tracks` (pairs already resolved from Spotify, even if
+    only the first 100). Returns the Deezer playlist dict (with
+    `_verified_overlap` set) or None if no candidate clears the threshold."""
+    try:
+        r = requests.get("https://api.deezer.com/search/playlist",
+                          params={"q": playlist_name}, timeout=10)
+        r.raise_for_status()
+        candidates = [p for p in r.json().get("data", []) if p.get("nb_tracks", 0) >= min_tracks]
+    except Exception as e:
+        log.debug(f"  [DeezerMirror] playlist search failed for {playlist_name!r}: {e}")
+        return None
+    if not candidates:
+        return None
+
+    target = _norm(playlist_name)
+    candidates.sort(key=lambda p: (_norm(p["title"]) != target, -p.get("nb_tracks", 0)))
+    known_keys = {(_norm(a), _norm(t)) for a, t in known_tracks[:15]}
+    if not known_keys:
+        return None
+
+    for cand in candidates[:5]:
+        try:
+            page = requests.get(f"https://api.deezer.com/playlist/{cand['id']}/tracks",
+                                 params={"limit": 15}, timeout=10)
+            page.raise_for_status()
+        except Exception:
+            continue
+        cand_keys = {(_norm(it["artist"]["name"]), _norm(it["title"])) for it in page.json().get("data", [])}
+        overlap = len(known_keys & cand_keys) / len(known_keys)
+        if overlap >= overlap_threshold:
+            cand["_verified_overlap"] = overlap
+            return cand
+    return None
+
+
+def _fetch_full_deezer_playlist(deezer_playlist_id: int) -> list[dict]:
+    """Paginate api.deezer.com/playlist/{id}/tracks -- confirmed NOT capped
+    at 100 (tested fetching past index=150 directly) -- and return track
+    dicts in the standard shape. Deezer already includes album/cover/
+    duration/ISRC per track here, so (unlike the capped embed-scrape path)
+    no separate per-track album backfill call is needed at all."""
+    tracks: list[dict] = []
+    index = 0
+    while True:
+        try:
+            r = requests.get(f"https://api.deezer.com/playlist/{deezer_playlist_id}/tracks",
+                              params={"index": index, "limit": 100}, timeout=10)
+            r.raise_for_status()
+            page = r.json()
+        except Exception as e:
+            log.warning(f"  [DeezerMirror] playlist page fetch failed at index {index}: {e}")
+            break
+        items = page.get("data", [])
+        if not items:
+            break
+        for item in items:
+            alb = item.get("album", {})
+            tracks.append(_track_dict(
+                f"dz_{item['id']}", item.get("title", ""), [item["artist"]["name"]],
+                alb.get("title", ""), str(alb.get("id", "")), "", len(tracks) + 1,
+                alb.get("cover_xl", "") or alb.get("cover_big", ""),
+                duration_ms=int(item.get("duration", 0)) * 1000,
+            ))
+        if not page.get("next"):
+            break
+        index += len(items)
+    return tracks
+
+
 def _deezer_album_lookup(artist: str, title: str) -> dict | None:
     """Freeform search (Deezer's field:"value" advanced syntax returns 0
     results as of this writing -- confirmed against several known pairs,
@@ -208,10 +287,22 @@ def resolve_link(kind: str, sid: str, album_backfill: bool = True) -> dict:
     # album / playlist
     tracklist = entity.get("trackList", [])
     if kind == "playlist" and len(tracklist) == 100:
+        playlist_name = entity.get("name", "")
+        known_pairs = [((it.get("subtitle", "") or "").split(",")[0].strip(), it.get("title", ""))
+                       for it in tracklist[:15]]
+        mirror = _deezer_playlist_mirror(playlist_name, known_pairs) if playlist_name else None
+        if mirror:
+            full_tracks = _fetch_full_deezer_playlist(mirror["id"])
+            warnings.append(
+                f"Spotify's embed page capped at 100 tracks -- replaced with a "
+                f"VERIFIED Deezer mirror (playlist {mirror['id']}, title overlap="
+                f"{mirror['_verified_overlap']:.2f}) giving the full {len(full_tracks)} tracks."
+            )
+            return {"ok": True, "tracks": full_tracks, "warnings": warnings, "name": playlist_name}
         warnings.append(
             "playlist trackList == exactly 100 -- this is the embed page's hard "
-            "cap (no pagination exists); tracks beyond #100 are not visible to "
-            "this fallback path."
+            "cap (no pagination exists) and no verified Deezer mirror was found; "
+            "tracks beyond #100 are not visible to this fallback path."
         )
 
     album_cover = _cover_url(entity) if kind == "album" else ""

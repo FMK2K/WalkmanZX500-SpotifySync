@@ -190,10 +190,17 @@ def rank_followed_artists(min_score: int = 0) -> list[dict]:
     """
     Rank the user's followed artists by local engagement signal (liked-track
     count + 3x saved-album count, saved albums weighted higher as a stronger
-    per-artist signal) so a discography sweep can be prioritized instead of
+    per-artist signal, plus actual listening frequency from the Extended
+    Streaming History) so a discography sweep can be prioritized instead of
     blindly hitting all ~255. Entirely offline (no API calls).
 
-    Returns [{"artist","artist_uri","liked","saved_albums","score"}],
+    2026-10-13: added the streaming-history term ("most favorite AND
+    frequently listened" per user direction) — liked/saved only capture
+    what was once added to the library, not what's actually played. Reuses
+    streaming_history.load()'s existing per-track priority_score (already
+    recency-weighted) rather than re-parsing the raw export here.
+
+    Returns [{"artist","artist_uri","liked","saved_albums","play_score","score"}],
     sorted by score descending. artist_uri is the spotify:artist:<id> URI
     (present for essentially all real Spotify Follow entries), used by
     fetch_artist_albums().
@@ -215,14 +222,30 @@ def rank_followed_artists(min_score: int = 0) -> list[dict]:
     for a in lib.get("albums", []):
         saved[a.get("artist", "")] += 1
 
+    played: Counter = Counter()
+    try:
+        import streaming_history as _sh
+        for row in _sh.load().values():
+            if row.get("artist"):
+                played[row["artist"]] += row.get("priority_score", 0)
+    except Exception as e:
+        log.debug(f"[ArtistRank] streaming_history unavailable, ranking on "
+                  f"liked/saved only: {e}")
+
     out = []
     for a in followed:
         name = a["name"]
         L, A = liked.get(name, 0), saved.get(name, 0)
-        score = L + A * 3
+        # /10: priority_score values (summed across a whole artist's plays)
+        # run much larger than the liked/saved counts -- this keeps "played
+        # a lot" a meaningful tie-breaker/boost rather than swamping the
+        # liked+saved signal outright for one heavily-played artist.
+        P = round(played.get(name, 0) / 10)
+        score = L + A * 3 + P
         if score >= min_score:
             out.append({"artist": name, "artist_uri": a.get("uri", ""),
-                        "liked": L, "saved_albums": A, "score": score})
+                        "liked": L, "saved_albums": A, "play_score": P,
+                        "score": score})
     out.sort(key=lambda e: -e["score"])
     return out
 
@@ -700,7 +723,8 @@ def run_completeness_pass(
                 continue
             if dev_lib is not None:
                 try:
-                    if dev_lib.has_track(artist=artist, album=album, title=title):
+                    if dev_lib.has_track(artist=artist, album=album, title=title,
+                                         expected_duration_s=tr.get("duration_s") or None):
                         continue
                 except Exception:
                     pass

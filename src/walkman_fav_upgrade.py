@@ -77,6 +77,16 @@ def main() -> int:
         print("no .dedup_plan.json — run `python cli_runner.py scan-duplicates` first")
         return 1
 
+    # 2026-10-13: PLAN used to be read unconditionally here -- confirmed
+    # live, a missing favorites_playlists_plan.json (e.g. the build step
+    # failing, or this being run standalone before ever building one)
+    # crashed with a raw FileNotFoundError traceback instead of the same
+    # graceful message the DEDUP_PLAN check above already gives.
+    if not PLAN.exists():
+        print("no favorites_playlists_plan.json — run "
+              "`python cli_runner.py build-favorites-playlists-plan` first")
+        return 1
+
     plan = json.loads(PLAN.read_text(encoding="utf-8"))
 
     def _hp(d):

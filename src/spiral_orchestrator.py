@@ -12,6 +12,11 @@ with a single parameterised spiral:
   Rev 3  High-risk  — AI genre with graph-coherence gate via
                        activate_spiral_rev3() context.
 
+After Rev 0-3 (genre/tagging only), the tool-stage chain (dupes, mislabeled
+tracks, incomplete albums/playlists, out-of-order track tags, favorites/
+playlist sync) runs as its own bounded "repeat until clean" pass loop —
+see run()'s _MAX_SPIRAL_PASSES loop and _actionable_count().
+
 Stage activation per mode is driven by _STAGE_MATRIX.
 Genre depth per revolution is driven by _GENRE_DEPTH.
 PlayerMediaProvider DB is verified (via verify_db_update) after every
@@ -37,8 +42,12 @@ log = logging.getLogger(__name__)
 # The "tool" stages (catalog_scoped, mislabel_fix, desplinter, deluxe_merge,
 # fav_upgrade, favsync) each shell out to a standalone script via _run_tool()
 # — see the 2026-09-06 tool set in
-# memory/project_walkman_hires_player_playlists_favorites.md. They run once,
-# in run() after the reorganize block, in list order.
+# memory/project_walkman_hires_player_playlists_favorites.md. In run(), after
+# the Rev 0-3 genre/tag spiral, they run as a "repeat until clean" bounded
+# pass loop (2026-10-13) — up to _MAX_SPIRAL_PASSES full passes, in list
+# order each pass, stopping early on --execute once a pass finds zero
+# actionable items across every stage (see run()'s loop for the full
+# rationale, incl. why a dry-run can't converge the same way).
 _STAGE_MATRIX: dict[str, frozenset] = {
     "full":       frozenset({"dedup_hard", "dedup_soft", "completeness", "download",
                               "transfer", "tag", "audit", "reorganize",
@@ -53,7 +62,26 @@ _STAGE_MATRIX: dict[str, frozenset] = {
     # regenerates them) so it's on the reorg-class modes only.
     "download":   frozenset({"completeness", "download", "transfer", "tag",
                              "covers", "year_backfill"}),
-    "audit":      frozenset({"tag", "audit", "covers", "year_backfill"}),
+    # 2026-10-13: "audit" used to be JUST {tag, audit, covers, year_backfill}
+    # -- genre/cover/year backfill only. Confirmed live (two real dry-runs,
+    # same device, same session) that this meant "AUDIT ONLY" never looked
+    # at duplicates (incl. cross-format), mislabeled tracks, incomplete
+    # albums/playlists, or out-of-order track tags at all -- a user running
+    # "AUDIT ONLY" expecting a library health-check got none of that; only
+    # "curate"/"full" ever did. Extended to curate's own stage set (minus
+    # storage_rebalance, which is a storage-CAPACITY concern, not a library-
+    # QUALITY one, and doesn't belong under "audit" by this fix's own intent)
+    # so "AUDIT ONLY" now genuinely covers all four. REAL COST OF THIS: audit
+    # mode now runs the same hours-long duration_verify sweep + full-device
+    # desplinter/deluxe_merge/dedup/album_normalize/favsync passes curate
+    # does on a non-dry-run -- it is no longer a quick ~20min pass. This is
+    # the deliberate, requested trade: correctness/coverage over speed for
+    # this specific mode. A quick genre/cover/year-only pass is still
+    # available via "download" mode (which already excludes all of this).
+    "audit":      frozenset({"tag", "audit", "covers", "year_backfill",
+                             "catalog_scoped", "duration_verify", "mislabel_fix",
+                             "desplinter", "deluxe_merge", "dedup_soft",
+                             "fav_upgrade", "album_normalize", "favsync"}),
     "reorganize": frozenset({"dedup_soft", "reorganize", "audit", "covers",
                              "year_backfill", "storage_rebalance"}),
     # Full-library curation: fills + reorg + dedup + cover art + year + storage
@@ -212,194 +240,262 @@ class SpiralOrchestrator:
             if rev == 1 and self._stages & {"tag", "audit"}:
                 self._build_graph()
 
-        # ── Tool stages (2026-09-06) — each shells out to a standalone script.
+        # ── Tool stages (2026-09-06) ── each shells out to a standalone script.
         # Downloads first (they add files), then folder reorg, then dedup,
         # then favorites/playlists reconciliation.
-        if "catalog_scoped" in self._stages and not self._cancel[0]:
-            # refresh the completeness data catalog_fill_scoped reads, then fill.
-            # --top=60 matches the manual runs; --max-queue 1500 keeps a GUI
-            # button press from kicking off a multi-thousand-track download of
-            # every deep-catalog album a saved artist has — partials + the
-            # highest-intent absents come first in the queue order.
-            self._run_tool("Artist-completeness report", "cli_runner.py",
-                           extra=["artist-completeness-report", "--top=60"], exec_flag=None)
-            self._run_tool("Filter completeness -> actionable", "artist_completeness_filter.py",
-                           exec_flag=None)
-            stats["catalog_scoped"] = self._run_tool(
-                "Catalog-fill (partial + high-intent absent albums)", "catalog_fill_scoped.py",
-                extra=["--max-queue", "1500"], exec_flag=None, dry_flag="--dry-run")
-        # duration_verify — header-only duration cross-check vs Deezer for every
-        # (artist,album) group; --write-pending emits mislabel_redownload_pending
-        # .json that the mislabel_fix stage below consumes. The sweep is
-        # resumable and slow (hours) — run it before mislabel_fix so the
-        # re-download stage acts on fresh flags.
-        if "duration_verify" in self._stages and not self._cancel[0]:
-            # --fresh on a real run: catalog_scoped just added files, so the
-            # per-group done-flags from a prior sweep are stale. On a dry run
-            # skip the (hours-long, device-heavy) sweep and just re-categorize
-            # whatever report already exists.
-            if not self._dry_run:
-                self._run_tool("Duration cross-check sweep", "duration_verify.py",
-                               extra=["sweep", "--fresh"], exec_flag=None)
-            stats["duration_verify"] = self._run_tool(
-                "Categorize duration suspects -> pending", "duration_verify_categorize.py",
-                extra=["--write-pending"], exec_flag=None)
+        #
+        # 2026-10-13 (user direction): "repeat until clean" -- run this whole
+        # chain as a bounded pass loop instead of one fixed pass. Fixing one
+        # thing can expose another within the same run (merging a deluxe
+        # edition can reveal a splinter underneath it; deleting a dupe
+        # changes which file fav_upgrade sees as "superior" next time), so a
+        # single pass was never really a complete audit. On --execute, a
+        # pass that finds zero actionable items (summed via
+        # _actionable_count() across every stage's own captured stdout)
+        # stops the loop early -- genuinely "until clean". On a dry-run
+        # nothing is ever actually fixed between passes (no state changes
+        # happen, so every pass finds the identical issues), so per user
+        # direction it still runs the full _MAX_SPIRAL_PASSES every time --
+        # exercising/timing the loop machinery rather than chasing a
+        # convergence dry-run can't produce. _MAX_SPIRAL_PASSES is a safety
+        # cap either way: each pass re-scans the whole device multiple times
+        # over (one `ls -lR` per stage that needs one), so looping is a real
+        # multiplier on an already hours-long audit run, not free.
+        _MAX_SPIRAL_PASSES = 3
+        _pass_trail = []
+        for _pass_num in range(1, _MAX_SPIRAL_PASSES + 1):
+            if self._cancel[0]:
+                break
+            self._log(f"[Spiral] Tool-stage pass {_pass_num}/{_MAX_SPIRAL_PASSES}", "INFO")
 
-        if "mislabel_fix" in self._stages and not self._cancel[0]:
-            stats["mislabel_fix"] = self._run_tool(
-                "Mislabel redownload", "mislabel_redownload.py",
-                exec_flag=None, dry_flag="--dry-run")
+            if "catalog_scoped" in self._stages and not self._cancel[0]:
+                # refresh the completeness data catalog_fill_scoped reads, then fill.
+                # 2026-10-13 (user direction): narrowed from --top=60 to a real
+                # "select few" (--top=12) ranked by liked+saved+actual listening
+                # frequency (rank_followed_artists now blends in streaming_history
+                # play_score) instead of just liked/saved signal across 60
+                # artists. Pairs with --scan-timeout=900 ("max" this stage's one
+                # bulk device scan, the actual bottleneck — not the per-artist
+                # Deezer loop, which is now far shorter with only 12 artists).
+                # --max-queue 1500 keeps a GUI button press from kicking off a
+                # multi-thousand-track download of every deep-catalog album a
+                # saved artist has — partials + the highest-intent absents come
+                # first in the queue order.
+                self._run_tool("Artist-completeness report", "cli_runner.py",
+                               extra=["artist-completeness-report", "--top=12",
+                                      "--scan-timeout=900"], exec_flag=None)
+                self._run_tool("Filter completeness -> actionable", "artist_completeness_filter.py",
+                               exec_flag=None)
+                stats["catalog_scoped"] = self._run_tool(
+                    "Catalog-fill (partial + high-intent absent albums)", "catalog_fill_scoped.py",
+                    extra=["--max-queue", "1500"], exec_flag=None, dry_flag="--dry-run")
+            # duration_verify — header-only duration cross-check vs Deezer for every
+            # (artist,album) group; --write-pending emits mislabel_redownload_pending
+            # .json that the mislabel_fix stage below consumes. The sweep is
+            # resumable and slow (hours) — run it before mislabel_fix so the
+            # re-download stage acts on fresh flags.
+            if "duration_verify" in self._stages and not self._cancel[0]:
+                # --fresh on a real run: catalog_scoped just added files, so the
+                # per-group done-flags from a prior sweep are stale. On a dry run
+                # skip the (hours-long, device-heavy) sweep and just re-categorize
+                # whatever report already exists.
+                if not self._dry_run:
+                    self._run_tool("Duration cross-check sweep", "duration_verify.py",
+                                   extra=["sweep", "--fresh"], exec_flag=None)
+                stats["duration_verify"] = self._run_tool(
+                    "Categorize duration suspects -> pending", "duration_verify_categorize.py",
+                    extra=["--write-pending"], exec_flag=None)
 
-        # Reorganize once, after all revolutions' downloads have landed —
-        # it doesn't depend on genre-tier state, so running it per-revolution
-        # only paid for 2 extra full-device scans+pulls with no benefit.
-        if "reorganize" in self._stages and not self._cancel[0]:
-            self._log("[Spiral] Reorganize", "INFO")
-            try:
-                from walkman_reorganize import reorganize_device
-                stats["reorganize"] = reorganize_device(
-                    execute=not self._dry_run,
-                    log_callback=self._log,
-                    cancelled_flag=self._cancel,
-                )
-            except Exception as e:
-                self._log(f"[Spiral] Reorganize: {e}", "WARNING")
-                stats["reorganize"] = {"error": str(e)}
+            if "mislabel_fix" in self._stages and not self._cancel[0]:
+                stats["mislabel_fix"] = self._run_tool(
+                    "Mislabel redownload", "mislabel_redownload.py",
+                    exec_flag=None, dry_flag="--dry-run")
 
-        # De-splinter + deluxe-merge run right after the folder reorg so the
-        # per-file dedup below sees one folder per album.
-        if "desplinter" in self._stages and not self._cancel[0]:
-            stats["desplinter"] = self._run_tool(
-                "De-splinter album folders", "walkman_desplinter.py")
-        if "deluxe_merge" in self._stages and not self._cancel[0]:
-            stats["deluxe_merge"] = self._run_tool(
-                "Merge deluxe/base folders + renumber", "walkman_deluxe_merge.py")
-
-        # Metadata-completeness dedup (Pass 3) — once, after everything else.
-        # 2026-08-22: Pass 3 (_pass_metadata_completeness — the only dedup
-        # pass that can match same-format files with different filenames,
-        # e.g. a canonical-renamed copy + the original plain-named copy) was
-        # never given a score_lookup by any automatic caller, so it silently
-        # no-op'd everywhere it was "run" (see the per-revolution dedup_soft
-        # calls above, Pass 1+2 only). Deliberately NOT folded into that
-        # per-revolution pre-pass: Pass 3 pulls each candidate over MTP/ADB
-        # to score it, real device cost, and a pre-pass can't catch
-        # duplicates audit/reorganize create during the same run anyway.
-        # Runs once here instead, after reorganize has landed everything.
-        if "dedup_soft" in self._stages and not self._cancel[0]:
-            self._log("[Spiral] Metadata-completeness dedup pass (Pass 3)", "INFO")
-            try:
-                import walkman_dedup as _dd3
-                _p3 = _dd3.prune_during_audit(
-                    mode="report" if self._dry_run else None,
-                    metadata_score_lookup=_dd3.device_metadata_score_lookup,
-                )
-                stats["dedup_metadata"] = _p3
-                self._log(
-                    f"[Spiral] Metadata dedup done — planned={_p3.get('planned',0)} "
-                    f"moved={_p3.get('deleted',0)} failed={_p3.get('failed',0)} "
-                    f"mode={_p3.get('mode','?')}",
-                    "INFO",
-                )
-            except Exception as e:
-                self._log(f"[Spiral] Metadata dedup: {e}", "WARNING")
-                stats["dedup_metadata"] = {"error": str(e)}
-
-        # fav_upgrade — clear duplicate pairs sitting in favorited/playlisted
-        # albums (plain dedup skips those). Needs a fresh .dedup_plan.json,
-        # so it runs its own scan-duplicates first.
-        if "fav_upgrade" in self._stages and not self._cancel[0]:
-            self._run_tool("Dedup scan (for fav-upgrade)", "cli_runner.py",
-                           extra=["scan-duplicates"], exec_flag=None)
-            stats["fav_upgrade"] = self._run_tool(
-                "Upgrade favorited/playlisted dupes", "walkman_fav_upgrade.py")
-
-        # covers / year — embed the album art and release year on files that
-        # have none, in place (same path -> DB state undisturbed). Resumable;
-        # long runs pick up where they left off.
-        if "covers" in self._stages and not self._cancel[0]:
-            stats["covers"] = self._run_tool(
-                "Fill missing album covers", "walkman_cover_fill.py",
-                exec_flag=None, dry_flag="--dry-run")
-        if "year_backfill" in self._stages and not self._cancel[0]:
-            stats["year_backfill"] = self._run_tool(
-                "Backfill missing release-year tags", "walkman_year_backfill.py",
-                exec_flag=None, dry_flag="--dry-run")
-
-        # storage_rebalance — move whole album folders SD -> internal toward a
-        # capacity-proportional music split. Breaks M3U8 lines for moved
-        # playlisted tracks (favorites survive a move) -> MUST run before
-        # favsync so the M3U8s get regenerated.
-        if "storage_rebalance" in self._stages and not self._cancel[0]:
-            stats["storage_rebalance"] = self._run_tool(
-                "Rebalance storage (SD -> internal)", "walkman_storage_rebalance.py")
-
-        # ── Post-rebalance cleanup (2026-09-06) ──────────────────────────────
-        # storage_rebalance moves whole album folders SD -> internal; if an
-        # album was split across both storages the `cp` merges into the
-        # existing folder, which can leave same-song / mis-numbered files side
-        # by side. album_normalize + a final dedup pass close that gap, and a
-        # second covers pass re-embeds anything year_backfill's in-place rewrite
-        # (or the earlier ADB-flap) left art-less. All three are resumable /
-        # idempotent, so they're cheap when there's nothing to do.
-        if "album_normalize" in self._stages and not self._cancel[0]:
-            # second covers pass — cheap (state file skips done + art-present)
-            if "covers" in self._stages:
-                self._run_tool("Fill missing album covers (pass 2)",
-                               "walkman_cover_fill.py",
-                               exec_flag=None, dry_flag="--dry-run")
-            # re-consolidate any folders the rebalance/earlier stages left split,
-            # so album_normalize sees ONE folder per album (else a splinter's
-            # tracks add on top of the normalized count in the player)
-            if not self._cancel[0]:
-                self._run_tool("De-splinter album folders (pre-normalize)",
-                               "walkman_desplinter.py")
-            if not self._cancel[0]:
-                self._run_tool("Merge deluxe/base folders (pre-normalize)",
-                               "walkman_deluxe_merge.py")
-            # --exhaustive (implies --fix-tags): check EVERY album folder's
-            # track-number TAGs against Deezer, not just folders with a local
-            # filename dup-signal — a clean 1..N filename set can still hide
-            # scrambled TRCK tags (Tyler IGOR), and the Sony player orders by
-            # the tag. Probe-gated (cheap 2-file check) so clean folders cost
-            # ~nothing; resumable via album_normalize_tagfix_state.json.
-            stats["album_normalize"] = self._run_tool(
-                "Normalize album folders (dedup + renumber + fix track-number tags)",
-                "walkman_album_normalize.py", extra=["--exhaustive"])
-            if not self._cancel[0]:
-                self._log("[Spiral] Final metadata-completeness dedup pass", "INFO")
+            # Reorganize once, after all revolutions' downloads have landed —
+            # it doesn't depend on genre-tier state, so running it per-revolution
+            # only paid for 2 extra full-device scans+pulls with no benefit.
+            if "reorganize" in self._stages and not self._cancel[0]:
+                self._log("[Spiral] Reorganize", "INFO")
                 try:
-                    import walkman_dedup as _dd4
-                    _p4 = _dd4.prune_during_audit(
-                        mode="report" if self._dry_run else None,
-                        metadata_score_lookup=_dd4.device_metadata_score_lookup,
+                    from walkman_reorganize import reorganize_device
+                    stats["reorganize"] = reorganize_device(
+                        execute=not self._dry_run,
+                        log_callback=self._log,
+                        cancelled_flag=self._cancel,
                     )
-                    stats["dedup_metadata_post"] = _p4
+                except Exception as e:
+                    self._log(f"[Spiral] Reorganize: {e}", "WARNING")
+                    stats["reorganize"] = {"error": str(e)}
+
+            # De-splinter + deluxe-merge run right after the folder reorg so the
+            # per-file dedup below sees one folder per album.
+            if "desplinter" in self._stages and not self._cancel[0]:
+                stats["desplinter"] = self._run_tool(
+                    "De-splinter album folders", "walkman_desplinter.py")
+            if "deluxe_merge" in self._stages and not self._cancel[0]:
+                stats["deluxe_merge"] = self._run_tool(
+                    "Merge deluxe/base folders + renumber", "walkman_deluxe_merge.py")
+
+            # Metadata-completeness dedup (Pass 3) — once, after everything else.
+            # 2026-08-22: Pass 3 (_pass_metadata_completeness — the only dedup
+            # pass that can match same-format files with different filenames,
+            # e.g. a canonical-renamed copy + the original plain-named copy) was
+            # never given a score_lookup by any automatic caller, so it silently
+            # no-op'd everywhere it was "run" (see the per-revolution dedup_soft
+            # calls above, Pass 1+2 only). Deliberately NOT folded into that
+            # per-revolution pre-pass: Pass 3 pulls each candidate over MTP/ADB
+            # to score it, real device cost, and a pre-pass can't catch
+            # duplicates audit/reorganize create during the same run anyway.
+            # Runs once here instead, after reorganize has landed everything.
+            if "dedup_soft" in self._stages and not self._cancel[0]:
+                self._log("[Spiral] Metadata-completeness dedup pass (Pass 3)", "INFO")
+                try:
+                    import walkman_dedup as _dd3
+                    _p3 = _dd3.prune_during_audit(
+                        mode="report" if self._dry_run else None,
+                        metadata_score_lookup=_dd3.device_metadata_score_lookup,
+                    )
+                    stats["dedup_metadata"] = _p3
                     self._log(
-                        f"[Spiral] Final metadata dedup done — "
-                        f"planned={_p4.get('planned',0)} moved={_p4.get('deleted',0)} "
-                        f"failed={_p4.get('failed',0)} mode={_p4.get('mode','?')}",
+                        f"[Spiral] Metadata dedup done — planned={_p3.get('planned',0)} "
+                        f"moved={_p3.get('deleted',0)} failed={_p3.get('failed',0)} "
+                        f"mode={_p3.get('mode','?')}",
                         "INFO",
                     )
                 except Exception as e:
-                    self._log(f"[Spiral] Final metadata dedup: {e}", "WARNING")
-                    stats["dedup_metadata_post"] = {"error": str(e)}
+                    self._log(f"[Spiral] Metadata dedup: {e}", "WARNING")
+                    stats["dedup_metadata"] = {"error": str(e)}
 
-        # favsync — regenerate the favorites/playlists plan against the now-final
-        # library and rewrite the M3U8 files. A device "Update database" rescan
-        # still has to be triggered by hand (UI tap) to load them — logged loud.
-        if "favsync" in self._stages and not self._cancel[0]:
-            self._run_tool("Rebuild favorites/playlists plan", "cli_runner.py",
-                           extra=["build-favorites-playlists-plan"], exec_flag=None)
-            if not self._dry_run:
-                self._run_tool("Import playlists (M3U8)", "walkman_playlist_import.py",
+            # fav_upgrade — clear duplicate pairs sitting in favorited/playlisted
+            # albums (plain dedup skips those). Needs a fresh .dedup_plan.json,
+            # so it runs its own scan-duplicates first.
+            # 2026-10-13: ALSO needs state/favorites_playlists_plan.json
+            # (walkman_fav_upgrade.py reads it unconditionally, no .exists()
+            # guard -- confirmed live, raw FileNotFoundError traceback) but that
+            # file is normally only (re)built by the favsync block much later in
+            # this same stage sequence -- a real ordering gap, not touched by
+            # moving favsync earlier (it deliberately runs LAST so its M3U8s
+            # reflect post-reorganize paths; pulling it forward would just swap
+            # one staleness bug for another). Fix: build a plan here too, same
+            # "fetch what I need right before I need it" pattern already used
+            # for the dedup-scan prerequisite one line above -- cheap and
+            # idempotent (each run overwrites the prior plan), and fav_upgrade
+            # only needs to know WHICH files are favorited/playlisted, not their
+            # final post-reorganize paths, so a pre-reorganize plan is fine for
+            # this narrower purpose.
+            if "fav_upgrade" in self._stages and not self._cancel[0]:
+                self._run_tool("Dedup scan (for fav-upgrade)", "cli_runner.py",
+                               extra=["scan-duplicates"], exec_flag=None)
+                self._run_tool("Rebuild favorites/playlists plan (for fav-upgrade)",
+                               "cli_runner.py", extra=["build-favorites-playlists-plan"],
                                exec_flag=None)
-                self._log(
-                    "[Spiral] favsync: playlist M3U8s written. TRIGGER A DEVICE "
-                    "'Update database' RESCAN (Library top -> refresh -> YES) to load "
-                    "them, then re-star deleted favorites with "
-                    "`WALKMAN_FAVPLAYLIST_PLAN=<queue>.json python "
-                    "walkman_favplaylist_apply.py favorites`.", "WARNING")
+                stats["fav_upgrade"] = self._run_tool(
+                    "Upgrade favorited/playlisted dupes", "walkman_fav_upgrade.py")
+
+            # covers / year — embed the album art and release year on files that
+            # have none, in place (same path -> DB state undisturbed). Resumable;
+            # long runs pick up where they left off.
+            if "covers" in self._stages and not self._cancel[0]:
+                stats["covers"] = self._run_tool(
+                    "Fill missing album covers", "walkman_cover_fill.py",
+                    exec_flag=None, dry_flag="--dry-run")
+            if "year_backfill" in self._stages and not self._cancel[0]:
+                stats["year_backfill"] = self._run_tool(
+                    "Backfill missing release-year tags", "walkman_year_backfill.py",
+                    exec_flag=None, dry_flag="--dry-run")
+
+            # storage_rebalance — move whole album folders SD -> internal toward a
+            # capacity-proportional music split. Breaks M3U8 lines for moved
+            # playlisted tracks (favorites survive a move) -> MUST run before
+            # favsync so the M3U8s get regenerated.
+            if "storage_rebalance" in self._stages and not self._cancel[0]:
+                stats["storage_rebalance"] = self._run_tool(
+                    "Rebalance storage (SD -> internal)", "walkman_storage_rebalance.py")
+
+            # ── Post-rebalance cleanup (2026-09-06) ──────────────────────────────
+            # storage_rebalance moves whole album folders SD -> internal; if an
+            # album was split across both storages the `cp` merges into the
+            # existing folder, which can leave same-song / mis-numbered files side
+            # by side. album_normalize + a final dedup pass close that gap, and a
+            # second covers pass re-embeds anything year_backfill's in-place rewrite
+            # (or the earlier ADB-flap) left art-less. All three are resumable /
+            # idempotent, so they're cheap when there's nothing to do.
+            if "album_normalize" in self._stages and not self._cancel[0]:
+                # second covers pass — cheap (state file skips done + art-present)
+                if "covers" in self._stages:
+                    self._run_tool("Fill missing album covers (pass 2)",
+                                   "walkman_cover_fill.py",
+                                   exec_flag=None, dry_flag="--dry-run")
+                # re-consolidate any folders the rebalance/earlier stages left split,
+                # so album_normalize sees ONE folder per album (else a splinter's
+                # tracks add on top of the normalized count in the player)
+                if not self._cancel[0]:
+                    self._run_tool("De-splinter album folders (pre-normalize)",
+                                   "walkman_desplinter.py")
+                if not self._cancel[0]:
+                    self._run_tool("Merge deluxe/base folders (pre-normalize)",
+                                   "walkman_deluxe_merge.py")
+                # --exhaustive (implies --fix-tags): check EVERY album folder's
+                # track-number TAGs against Deezer, not just folders with a local
+                # filename dup-signal — a clean 1..N filename set can still hide
+                # scrambled TRCK tags (Tyler IGOR), and the Sony player orders by
+                # the tag. Probe-gated (cheap 2-file check) so clean folders cost
+                # ~nothing; resumable via album_normalize_tagfix_state.json.
+                stats["album_normalize"] = self._run_tool(
+                    "Normalize album folders (dedup + renumber + fix track-number tags)",
+                    "walkman_album_normalize.py", extra=["--exhaustive"])
+                if not self._cancel[0]:
+                    self._log("[Spiral] Final metadata-completeness dedup pass", "INFO")
+                    try:
+                        import walkman_dedup as _dd4
+                        _p4 = _dd4.prune_during_audit(
+                            mode="report" if self._dry_run else None,
+                            metadata_score_lookup=_dd4.device_metadata_score_lookup,
+                        )
+                        stats["dedup_metadata_post"] = _p4
+                        self._log(
+                            f"[Spiral] Final metadata dedup done — "
+                            f"planned={_p4.get('planned',0)} moved={_p4.get('deleted',0)} "
+                            f"failed={_p4.get('failed',0)} mode={_p4.get('mode','?')}",
+                            "INFO",
+                        )
+                    except Exception as e:
+                        self._log(f"[Spiral] Final metadata dedup: {e}", "WARNING")
+                        stats["dedup_metadata_post"] = {"error": str(e)}
+
+            # favsync — regenerate the favorites/playlists plan against the now-final
+            # library and rewrite the M3U8 files. A device "Update database" rescan
+            # still has to be triggered by hand (UI tap) to load them — logged loud.
+            if "favsync" in self._stages and not self._cancel[0]:
+                self._run_tool("Rebuild favorites/playlists plan", "cli_runner.py",
+                               extra=["build-favorites-playlists-plan"], exec_flag=None)
+                if not self._dry_run:
+                    self._run_tool("Import playlists (M3U8)", "walkman_playlist_import.py",
+                                   exec_flag=None)
+                    self._log(
+                        "[Spiral] favsync: playlist M3U8s written. TRIGGER A DEVICE "
+                        "'Update database' RESCAN (Library top -> refresh -> YES) to load "
+                        "them, then re-star deleted favorites with "
+                        "`WALKMAN_FAVPLAYLIST_PLAN=<queue>.json python "
+                        "walkman_favplaylist_apply.py favorites`.", "WARNING")
+
+            _dedup_planned = (stats.get("dedup_metadata") or {}).get("planned", 0)
+            _dedup_planned_post = (stats.get("dedup_metadata_post") or {}).get("planned", 0)
+            _pass_actionable = _dedup_planned + _dedup_planned_post + sum(
+                self._actionable_count(stats[k].get("stdout", ""))
+                for k in ("catalog_scoped", "duration_verify", "mislabel_fix",
+                          "desplinter", "deluxe_merge", "fav_upgrade", "album_normalize")
+                if isinstance(stats.get(k), dict)
+            )
+            _pass_trail.append(_pass_actionable)
+            self._log(f"[Spiral] Pass {_pass_num} done -- {_pass_actionable} "
+                      f"actionable item(s) remaining", "INFO")
+            if self._cancel[0]:
+                break
+            if not self._dry_run and _pass_actionable == 0:
+                self._log("[Spiral] Clean pass -- stopping before the cap", "INFO")
+                break
+        stats["spiral_pass_trail"] = _pass_trail
 
         # Refresh the internal-storage manifest so the next run can detect a
         # wipe (see the "check" call after canary).
@@ -974,7 +1070,12 @@ class SpiralOrchestrator:
         only on a real run; appends `dry_flag` on a dry run if the script has
         one) and self._cancel (terminates the child).
 
-        Returns {"returncode": int} (or {"error": str} / {"cancelled": True}).
+        Returns {"returncode": int, "stdout": str} (or {"error": str} /
+        {"cancelled": True}). 2026-10-13: now captures the full stdout text
+        too (not just streaming it to the log) so the "repeat until clean"
+        pass loop can read each stage's own summary line back out instead of
+        every standalone script needing a second, separate machine-readable
+        output.
         """
         import subprocess as _sp
         import sys as _sys
@@ -999,11 +1100,13 @@ class SpiralOrchestrator:
         except Exception as e:
             self._log(f"[Spiral] {label}: launch failed — {e}", "WARNING")
             return {"error": str(e)}
+        captured = []
         try:
             for line in proc.stdout:
                 line = line.rstrip()
                 if line:
                     self._log(f"  {line}", "INFO")
+                    captured.append(line)
                 if self._cancel[0]:
                     proc.terminate()
                     self._log(f"[Spiral] {label}: cancelled", "WARNING")
@@ -1014,7 +1117,39 @@ class SpiralOrchestrator:
             return {"error": str(e)}
         rc = proc.returncode
         self._log(f"[Spiral] {label}: exit {rc}", "INFO" if rc == 0 else "WARNING")
-        return {"returncode": rc}
+        return {"returncode": rc, "stdout": "\n".join(captured)}
+
+    _ACTIONABLE_PATTERNS = (
+        r"-> (\d+) track\(s\) to fetch",
+        r"-> \S+\.json: (\d+) track\(s\) queued for re-download",
+        r"bad files to delete: (\d+)",
+        r"split album groups: (\d+)",
+        r"deluxe/base folder groups to merge: (\d+)",
+        r"favorited/playlisted upgrade pairs: (\d+)",
+        r"hard_deleted_dupes=(\d+)",
+        r"tag_fixed=(\d+)",
+        r"renumbered=(\d+)",
+    )
+
+    @classmethod
+    def _actionable_count(cls, stdout: str) -> int:
+        """
+        2026-10-13: "repeat until clean" convergence signal. Each tool-stage
+        script already prints its own plain-English summary line (no new
+        per-script JSON schema needed) — sum every known count pattern found
+        in this stage's captured stdout. A stage that prints none of these
+        (artist-completeness-report itself, favsync, covers/year_backfill —
+        idempotent backfills, not "defect" stages) contributes 0, which is
+        correct: they don't drive the loop, they just ride along with it per
+        user direction ("everything loops").
+        """
+        import re as _re
+        total = 0
+        for pat in cls._ACTIONABLE_PATTERNS:
+            m = _re.search(pat, stdout)
+            if m:
+                total += int(m.group(1))
+        return total
 
     def _internal_manifest(self, action: str, stats: dict) -> None:
         """

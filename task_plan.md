@@ -4477,6 +4477,83 @@ its own plan and review rather than a rushed retrofit under this task --
 not attempted this session. Flag for the user: say the word if this should
 become its own task.
 
+## Task 45 (2026-10-04, built for real, user approved: "build both and run
+it for real") -- large-playlist Deezer mirror + folder-matcher fix
+
+User reported the French Afrobeats playlist (246 real tracks) only loaded
+42 songs on the Walkman. Root-caused into TWO separate, independently-
+confirmed problems (not one):
+
+### Root cause 1 -- the 100-track embed cap (already known)
+Tracks #101-246 invisible to the scrape fallback entirely.
+
+### Root cause 2 -- `_resolve_to_device()`'s normalizer, confirmed via a
+real diagnostic against the live device (not assumed)
+Ran the OLD matcher against the real playlist and dumped every unmatched
+track, then checked each one's REAL on-device filename directly via a
+raw device scan. Found two concrete, provable bugs:
+  - `album_completeness._norm()` (used by `_resolve_to_device()`) does
+    `lower()` + `re.sub(r"[^a-z0-9]+", " ", s)` with NO accent folding --
+    an accented character like "é" isn't in `[a-z0-9]`, so it gets
+    DROPPED as if it were punctuation rather than folded to its ASCII
+    base: `_norm("Compliqué")` -> `"compliqu"` but `_norm("Complique")`
+    -> `"complique"` -- two different keys for the same word. Confirmed
+    directly: "Compliqué"/"Complique", "Bébé"/"Bebe", "Dwèt"/"Dwet",
+    "Kampé"/"Kampe" all collided into non-matching keys. On a French-
+    language playlist this is not an edge case, it's most of the misses.
+  - The on-device filename's title segment frequently carries a
+    "(feat. X)" collaborator credit the resolved Spotify/Deezer title
+    doesn't have (or has differently) -- e.g. device
+    "Chouchou (feat. Aya Nakamura)" vs resolved "Chouchou" -- never
+    stripped before comparing.
+  `walkman_dedup.py` already has both fixes built and battle-tested
+  (`_norm()` does proper NFKD ASCII-fold; `_strip_feat()` already handles
+  the collaborator-credit case, built for the exact same reason in the
+  dedup pipeline). Confirmed by direct test that swapping to these two
+  functions fixes every one of the 7 real failing pairs found.
+
+### Fixes applied
+- [x] `walkman_link_sync._resolve_to_device()`: replaced
+      `album_completeness._norm` with `walkman_dedup._norm`
+      (`wd._norm`, already imported for the device scan) on BOTH sides of
+      every comparison, and added `wd._strip_feat()` on the title before
+      normalizing. Removed the now-unused `album_completeness` import
+      entirely. **Measured live, same playlist, before vs after: 42/100
+      matched -> 90/100 matched.** Of the remaining 10: 5 are the
+      duration-guard CORRECTLY rejecting already-confirmed mislabeled
+      files (working as designed, not a bug), 5 are genuine alternate-
+      edition titles ("... - French Remix", "... - Vegedream X Dj Leska
+      / Edit MIx", stylized spacing like "S U I S - M O I") -- diminishing
+      returns to chase further, same lesson as the Shape-of-You album
+      case earlier this session (ponytail: don't keep adding string
+      surgery for an ever-shrinking tail).
+- [x] `spotify_scrape_fallback.py`: added `_deezer_playlist_mirror()` +
+      `_fetch_full_deezer_playlist()` (ported from the sandbox bakeoff,
+      findings.md 2026-10-04). Wired into `resolve_link()`'s playlist
+      branch BEFORE the expensive per-item Deezer-backfill loop runs (so
+      a verified mirror hit skips ~100 wasted backfill calls instead of
+      running them and discarding the result). Verification requires
+      >=60% (artist,title) overlap of the candidate's first 15 tracks
+      against our own resolved tracks before trusting a same-named
+      Deezer playlist -- confirmed live multiple same-genre decoys exist
+      with different track counts (155, 507, 246 all under near-identical
+      names) that must NOT be blindly trusted. Deezer's playlist-tracks
+      endpoint already returns album/cover/duration/ISRC per track, so no
+      extra per-track backfill is needed for a verified mirror's tracks.
+- [x] Tests: 3 new in `test_spotify_scrape_fallback.py` (mirror picks the
+      verified candidate over a decoy, returns None when nothing
+      overlaps, pagination walks past 100). 13/13 pass in
+      `test_walkman_link_sync.py` (no regressions from the normalizer
+      swap). 25/25 total across all 3 Task 41/43 test files.
+- [x] Real dry-run against the live playlist link with BOTH fixes active:
+      `246 total tracks` resolved (not 100), `102 already on device
+      (would retag)`, `144 would be downloaded`. The 2 known duration-
+      mismatch cases (`Dadju - Donne-moi l'accord`, `Tayc - N'y pense
+      plus`) correctly show as DOWNLOAD, not wrongly retagged.
+
+### Status: BUILT + dry-run verified. Real EXECUTE launched next (144
+downloads + 102 retags is a big job -- backgrounded).
+
 ### Status: BUILT, TESTED (dry-run AND real EXECUTEs -- track link fully
 verified correct; album link verified for download/transfer/filenames,
 caught + fixed a real genre gap specific to the album-wise path, then added
@@ -4569,5 +4646,25 @@ build time, this is a plan, not a diff)
       deliberately-staged mislabeled file (if one can be found/constructed
       safely) gets correctly treated as absent.
 
-### Status: SCOPED, NOT STARTED. User approved treating this as its own
-task on 2026-10-04; no code written for Task 44 yet.
+### Status: BUILT 2026-10-14 (cont.76) -- 44.1-44.6 done, 44.7 pending
+Built in the audit sandbox first, then ported. Deviations from the sketch
+above (ponytail -- smaller delta, same effect):
+- 44.1: `title_keys` stays a `set`; a PARALLEL `AlbumEntry.title_files`
+  dict (key -> real filename) was added instead, so no existing
+  `title_keys` caller (len(), iteration, save()) changes at all.
+  `find_title_file()` added as planned. `size` not stored (unused).
+- 44.2: as planned. `_duration_matches()`/`_local_duration_s()` MOVED to
+  device_library.py; walkman_link_sync re-imports them (link_sync ->
+  downloader -> device_library, so the reverse import would be circular).
+  Global-title fallback path stays text-only (no folder => no file).
+- 44.3: downloader `_collect_missing_albums` passes `duration_ms/1000`.
+- 44.4: no version bump needed -- save() now writes `_file`; load() of an
+  old cache (no `_file`) marks records `_synthetic`, so title_files stays
+  empty and has_track() degrades to exactly the old text-only behavior.
+- 44.5: album_completeness (a/b/c) opts in with Deezer `duration_s`.
+  Not opted in: audit.py:5572 (no duration on _bt), catalog_fill_scoped /
+  mislabel_redownload (no direct has_track; go via downloader = covered),
+  `has_track_as_flac` (format check, not presence), downloader:3342
+  (already_any only affects failed-download accounting there).
+- 44.6: tests/test_device_library_duration.py (5 tests).
+- [ ] 44.7 live smoke still open (needs a known mislabeled device file).

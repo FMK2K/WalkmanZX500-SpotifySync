@@ -89,11 +89,12 @@ def _sh(cmd: str, timeout=120, _retry=1):
                                   text=True, env=_ENV, timeout=timeout)
         except subprocess.TimeoutExpired:
             if attempt < _retry:
-                try:
-                    subprocess.run(["adb", "kill-server"], capture_output=True, timeout=10)
-                    subprocess.run(["adb", "start-server"], capture_output=True, timeout=15)
-                except Exception:
-                    pass
+                if not os.environ.get("WALKMAN_ADB_NO_RESTART"):
+                    try:
+                        subprocess.run(["adb", "kill-server"], capture_output=True, timeout=10)
+                        subprocess.run(["adb", "start-server"], capture_output=True, timeout=15)
+                    except Exception:
+                        pass
                 continue
         except Exception:
             break
