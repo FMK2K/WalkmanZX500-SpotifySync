@@ -145,7 +145,10 @@ def main():
                     continue
                 seen.add(k)
                 pend.append({"artist": e["artist"], "title": e["title"],
-                             "album": e["album"], "reason": cat})
+                             "album": e["album"], "reason": cat,
+                             # Task 46: lets the downloader reject a re-fetch
+                             # that is the wrong length too
+                             "ref_s": e.get("reference_duration_s") or 0})
         PENDING_PATH.write_text(json.dumps(pend, ensure_ascii=False, indent=1), encoding="utf-8")
         print(f"\n-> {PENDING_PATH.name}: {len(pend)} track(s) queued for re-download "
               f"({'incl trim/segue' if args.include_trim else 'oversized + wrong-track only'})")

@@ -4728,4 +4728,56 @@ requested one (e.g. "act ii date @ 8 (feat. Drake) [remix]" for "act ii: date
 ### Note
 None of the 11 tracks in mislabel_restar.json are in the mismatch list, so
 re-starring them is not blocked by this bug.
-### Status: PLANNED, awaiting approval.
+### Status: DONE 46.1-46.5 (2026-10-15, sandbox-first, ported). 46.6 (device
+cleanup of the overnight wrong files) still needs user approval.
+- 46.4: tests/test_wrong_track_gate.py, 28 tests (12 real rejects incl. 5
+  untagged yt-dlp stems, 10 real accepts, duration gate, 3 mocked-Deezer).
+- Full suite sandbox 663F/697P vs repo 662F/670P: only diff is
+  test_mk35_cto::test_q4_policy_dsl = sandbox artifact (no
+  state/mk35_default_policy.json) -> 0 regressions.
+- 46.5 live (scratch dir, no device): Outro + Lady Lady now fetch the RIGHT
+  songs; Obrigado / You Rock My World controls still OK; JACKBOYS, Alan,
+  Burger, Hey Mama, Broke Land -> no download (Deezer search has no correct
+  match: e.g. JACKBOYS is credited to artist "JACKBOYS"). yt-dlp 403'd live,
+  so the untagged-file branch is unit-tested only.
+
+## Task 47 (2026-10-15, PLANNED) -- every download gets complete, correct tags
+User: "make sure any downloaded song is correctly tagged -- tags are necessary
+for it to appear in the intended album, artist catalog, genre".
+### Root causes
+R1 `_tag_file` (downloader.py ~1352) OVERWRITES every tag from the track
+   dict, defaulting missing fields: tracknumber "1", genre "Unknown", date "".
+   Streamrip/monochrome files arrive with correct Deezer/TIDAL tags (e.g.
+   "10. Freddie Gibbs - Outro") and we downgrade them.
+R2 `catalog_fill_download._mk_track` (used by catalog-fill AND mislabel)
+   hard-codes track_number=1, disc 1, no year/genre/cover. Evidence from the
+   overnight run: "...Tonite Show... - 01 Outro.mp3" (really track 10),
+   "Twice As Tall - 01 23.mp3", "Larger Than Life - 01 WY@.mp3". Filename
+   number comes from the same field (downloader.py:1140).
+R3 No genre stage reaches new downloads: the spiral "tag" stage works per
+   cohort and every cohort was empty overnight -> genre stays "Unknown".
+   (Later stages only partly repair: normalize --fix-tags = TRCK, year
+   backfill = date, cover_fill = art. Genre is never repaired.)
+### Plan (one hook, ponytail)
+47.1 `_fill_missing_meta(track, file)` in downloader.py, called once on a
+     waterfall success (same spot as the Task 46 gate) so naming (:1140) and
+     `_tag_file` both see the filled dict. Fills ONLY fields that are missing:
+     a) intended-album lookup (Deezer: search album by artist+album name ->
+        /album/{id} for release_date + cover_xl, album_completeness.
+        fetch_album_tracklist for position, +disk_number) -> track_number,
+        disc_number, release_year, album_image. Cached per (artist, album).
+     b) still missing -> the downloaded file's own tags (tracknumber,
+        discnumber, date, genre).
+     c) genre: genre_graph artist_modal (canonical, consistent with the
+        library) -> else file/Deezer genre -> else "Unknown".
+47.2 `_mk_track`: stop hard-coding track_number/disc_number=1 (leave unset so
+     47.1 fills them; _clean_num already defaults to "1" as a last resort).
+47.3 Tests: missing fields filled from album lookup / file tags / modal genre;
+     fields already set (normal Spotify sync) NEVER overwritten; Deezer
+     calls mocked.
+47.4 Live: real waterfall into a scratch dir for overnight cases (Outro ->
+     expect TRCK 10, Twice As Tall "23", Kendrick Mr. Morale tracks), read
+     tags back. No device writes.
+47.5 (needs approval, device) one-off retag of tracks downloaded by
+     catalog-fill/mislabel that still carry genre "Unknown".
+### Status: PLANNED -- build in sandbox after Task 46 is ported.

@@ -5633,3 +5633,6 @@ FINDINGS (not fixed):
   before == after, identical FAILED set. AI year answers are unreliable
   ("Burger": 2011-2019 across calls; real = 2013).
 - Task 46 (wrong-track gate) PLANNED in task_plan.md.
+- Task 46 DONE + committed (wrong-track gate; see task_plan.md). Task 47
+  (complete tags on every download) PLANNED after the user asked that every
+  download be tagged correctly; building next in the sandbox.

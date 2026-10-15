@@ -2309,21 +2309,69 @@ def _try_spotiflac(spotify_url: str, output_dir: str, timeout_s: int) -> bool:
 # Provider 4 — streamrip
 # ---------------------------------------------------------------------------
 
-def _deezer_search_track_url(artist: str, title: str) -> str | None:
+# Task 46 — wrong-track guard. The 2026-10-15 GUI audit accepted 13/124
+# downloads that were a different song (JACKBOYS->DUMBO, Outro->Automatic,
+# P-Square tracks -> yt-dlp videos of other songs) and filed them under the
+# requested name. `_names_match` is the one matcher used by both the Deezer
+# resolver and the waterfall gate: whole-word containment either way after
+# normalising, so "(Explicit)"/"(Radio Edit)"/"[feat. X]" suffixes still pass.
+def _nm(s: str) -> str:
+    return _norm_title(_strip_feat(s or "").replace("&", " and "))
+
+
+def _names_match(want: str, got: str) -> bool:
+    a, b = _nm(want), _nm(got)
+    if not a or not b:          # non-Latin titles ascii-fold to "" — can't judge
+        return True
+    return f" {a} " in f" {b} " or f" {b} " in f" {a} "
+
+
+def _deezer_search_track_url(artist: str, title: str, duration_ms: int = 0) -> str | None:
     try:
         import urllib.request, urllib.parse, json as _j
         q = urllib.parse.quote(f"{artist} {title}")
         req = urllib.request.Request(
-            f"https://api.deezer.com/search/track?q={q}&limit=1",
+            f"https://api.deezer.com/search/track?q={q}&limit=10",
             headers={"User-Agent": "Mozilla/5.0"}
         )
         with urllib.request.urlopen(req, timeout=10) as r:
             data = _j.loads(r.read().decode())
-        items = data.get("data", [])
+        # Task 46: was limit=1 + items[0] blindly. Keep only real matches,
+        # nearest duration first; no match -> None so the waterfall moves on.
+        items = [i for i in data.get("data", [])
+                 if _names_match(title, i.get("title", ""))
+                 and _names_match(artist, i.get("artist", {}).get("name", ""))]
+        if duration_ms:
+            items.sort(key=lambda i: abs(i.get("duration", 0) * 1000 - duration_ms))
         if items:
             return f"https://www.deezer.com/track/{items[0]['id']}"
+        log.info(f"  [P2b/streamrip] no Deezer match for '{artist} - {title}'")
     except Exception as e:
         log.debug(f"  [P2b/streamrip] Deezer API: {e}")
+    return None
+
+
+def _wrong_track_reason(path: pathlib.Path, artist: str, title: str, duration_ms: int) -> str | None:
+    """Task 46 waterfall gate: why `path` is not the requested track, or None."""
+    try:
+        mf = MutagenFile(str(path), easy=True)
+    except Exception:
+        mf = None
+    tags = (mf.tags if mf is not None and mf.tags is not None else {}) or {}
+    tag_title = (tags.get("title") or [""])[0]
+    tag_artist = (tags.get("artist") or [""])[0]
+    if tag_title:
+        if not _names_match(title, tag_title):
+            return f"title '{tag_title}'"
+        if tag_artist and not _names_match(artist, tag_artist):
+            return f"artist '{tag_artist}'"
+    elif not _names_match(title, path.stem):    # untagged (yt-dlp): stem is the video title
+        return f"name '{path.stem}'"
+    length = getattr(getattr(mf, "info", None), "length", 0) or 0
+    if duration_ms and length:
+        ref = duration_ms / 1000
+        if abs(length - ref) > max(15.0, 0.15 * ref):
+            return f"length {length:.0f}s vs {ref:.0f}s"
     return None
 
 
@@ -2352,12 +2400,13 @@ def _deezer_search_album_url(artist: str, album: str) -> str | None:
     return None
 
 
-def _try_streamrip(artist: str, title: str, output_dir: str, timeout_s: int) -> bool:
+def _try_streamrip(artist: str, title: str, output_dir: str, timeout_s: int,
+                   duration_ms: int = 0) -> bool:
     import shutil as _sh
     if not _sh.which("rip"):
         return False
 
-    deezer_url = _deezer_search_track_url(artist, _strip_feat(title))
+    deezer_url = _deezer_search_track_url(artist, _strip_feat(title), duration_ms)
     if not deezer_url:
         return False
 
@@ -2919,7 +2968,8 @@ def _download_with_waterfall(
             # isn't sanitized. Strip feat., Remix, TikTok, Sped Up before search."
             _s_artist = _sanitize_for_flac_search(artist)
             _s_title  = _sanitize_for_flac_search(title)
-            completed = _try_streamrip(_s_artist, _s_title, str(provider_tmp), eff_timeout)
+            completed = _try_streamrip(_s_artist, _s_title, str(provider_tmp), eff_timeout,
+                                       duration_ms=_dur_ms)
         elif provider == "ytdlp":
             _yt_album = track.get("album", "")
             completed = _try_ytdlp(artist, title, str(provider_tmp), eff_timeout,
@@ -2930,12 +2980,18 @@ def _download_with_waterfall(
         if completed:
             files = _collect_downloaded_files(provider_tmp)
             if files:
-                log.info(f"  [Waterfall] {provider} succeeded  '{title}' -> {files[0].name}")
-                _provider_record_success(provider)
-                return files, provider
-            found = [f.name for f in provider_tmp.rglob("*") if f.is_file()]
-            log.warning(f"  [Waterfall] {provider} completed but no valid audio for '{title}'. Files: {found or '(none)'}")
-            _provider_record_failure(provider)
+                why = _wrong_track_reason(files[0], artist, title, _dur_ms)
+                if not why:
+                    log.info(f"  [Waterfall] {provider} succeeded  '{title}' -> {files[0].name}")
+                    _provider_record_success(provider)
+                    return files, provider
+                # Task 46: a search miss, not a provider fault — no circuit-breaker hit.
+                log.warning(f"  [Waterfall] {provider} REJECT wrong track for "
+                            f"'{artist} - {title}': {why}  ({files[0].name})")
+            else:
+                found = [f.name for f in provider_tmp.rglob("*") if f.is_file()]
+                log.warning(f"  [Waterfall] {provider} completed but no valid audio for '{title}'. Files: {found or '(none)'}")
+                _provider_record_failure(provider)
         else:
             _provider_record_failure(provider)
 

@@ -153,6 +153,8 @@ def main() -> int:
 
     # ── re-download every pending entry ──────────────────────────────────────
     tracks = [cf._mk_track(e["artist"], e["title"], e["album"]) for e in pending]
+    for t, e in zip(tracks, pending):       # Task 46: duration for the wrong-track gate
+        t["duration_ms"] = int((e.get("ref_s") or 0) * 1000)
     track_map = {"__mislabel_redownload__": tracks}
     cancelled = [False]
     stats = downloader.run_downloads(track_map, cancelled, liked_album_ids=set(), sp_client=None)
