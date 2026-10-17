@@ -1113,6 +1113,17 @@ class App(tk.Tk):
                                                 confirm="Writes the 4-digit release year into TDRC/date on year-less files in place (path unchanged — favourites/playlists safe). Resumable. Continue?"),
                   FG_RED)
 
+        _tool_btn("Genre-tag backfill (dry-run)",
+                  lambda: self._run_tool_script(["walkman_genre_backfill.py", "--dry-run"],
+                                                "Genre Backfill (dry-run)"),
+                  FG_AMBER,
+                  desc="Preview: which Unknown/blank-genre device files would get a genre (album siblings > cache > library artist genre > device > collaborators > Deezer).")
+        _tool_btn("Genre-tag backfill (EXECUTE)",
+                  lambda: self._run_tool_script(["walkman_genre_backfill.py"],
+                                                "Genre Backfill (EXECUTE)",
+                                                confirm="Writes a genre into Unknown/blank-genre files in place (path unchanged — favourites/playlists safe). Files whose full tags already have a genre are skipped. Resumable. Continue?"),
+                  FG_RED)
+
         _tool_btn("Favorited-copy upgrade (dry-run)",
                   lambda: self._run_tool_script(["walkman_fav_upgrade.py"],
                                                 "Favorited-Copy Upgrade (dry-run)"),

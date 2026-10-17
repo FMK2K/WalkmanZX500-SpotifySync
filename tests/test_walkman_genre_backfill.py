@@ -127,3 +127,11 @@ def test_blank_artist_never_borrows_other_blank_files_genre(env):
     tags = {other: ["", "", "", "East Coast Rap"],      # unreadable header, real genre
             blank: ["", "", "", ""]}                     # unreadable header, other folder
     assert gb.resolve_genres(tags, [blank]) == {}
+
+
+def test_launchable_from_gui_and_run_tool():
+    import pathlib
+    src = pathlib.Path(gb.__file__).parent
+    assert '"walkman_genre_backfill.py",' in (src / "cli_runner.py").read_text(encoding="utf-8")
+    gui = (src / "main.py").read_text(encoding="utf-8")
+    assert '["walkman_genre_backfill.py", "--dry-run"]' in gui and '["walkman_genre_backfill.py"]' in gui
