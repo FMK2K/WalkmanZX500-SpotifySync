@@ -193,7 +193,7 @@ def main() -> int:
         print("\nDRY-RUN — pass no --dry-run to write")
         return 0
 
-    n_write = n_fail = 0
+    n_write = n_fail = n_skip = 0
     for key, (genre, _src) in plan.items():
         if args.limit and n_write >= args.limit:
             break
@@ -205,7 +205,15 @@ def main() -> int:
             ok = adb.read_file_from_device(
                 src_parts=f["parts"], filename=f["filename"], dest_local=lp,
                 device_name=config.DEVICE_NAME, storage_name=f["storage"])
-            if not (ok and lp.exists()) or not _write_genre(lp, genre):
+            if not (ok and lp.exists()):
+                n_fail += 1
+                continue
+            real = _read_tags(lp)[3]
+            if not _is_unknown(real):       # header read was cut short (big FLAC art)
+                tags[key][3] = real
+                n_skip += 1
+                continue
+            if not _write_genre(lp, genre):
                 n_fail += 1
                 continue
             if adb.copy_file_to_device(src=lp, dest_parts=f["parts"], device_name=config.DEVICE_NAME,
@@ -235,7 +243,8 @@ def main() -> int:
             _save()
     _save()
 
-    print(f"\ngenre written={n_write}  failed={n_fail}  unresolved={len(unknown) - len(plan)}")
+    print(f"\ngenre written={n_write}  failed={n_fail}  already-had-genre={n_skip}  "
+          f"unresolved={len(unknown) - len(plan)}")
     print("Trigger a device 'Update database' rescan to refresh the Genre view.")
     return 0
 

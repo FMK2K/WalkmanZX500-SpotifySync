@@ -80,3 +80,42 @@ def test_write_genre_mp3_and_flac(tmp_path, ext):
     assert gb._read_tags(p)[2:] == ["Burning", "Unknown"]
     assert gb._write_genre(p, "Afrobeats")
     assert gb._read_tags(p)[2:] == ["Burning", "Afrobeats"]      # title untouched
+
+
+def test_main_never_overwrites_a_real_genre_hidden_by_short_header(monkeypatch, tmp_path, env):
+    import shutil, subprocess, sys
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg not available")
+    dev = tmp_path / "device"; dev.mkdir()
+
+    def mk(name, genre):
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono",
+                        "-t", "1", "-metadata", f"genre={genre}", "-metadata", "artist=Tems",
+                        "-metadata", "album=Born in the Wild", str(dev / name)], check=True)
+    mk("Tems - Born in the Wild - 03 Burning.mp3", "Unknown")      # truly unknown
+    mk("Tems - Born in the Wild - 04 Wickedest.flac", "Jazz")       # header read comes back blank
+    mk("Tems - Born in the Wild - 05 Ready.mp3", "Alt R&B")         # sibling -> album majority
+    files = [{"storage": "SD card", "parts": ["Music", "Born in the Wild"], "filename": f.name}
+             for f in sorted(dev.iterdir())]
+
+    def header(src_parts, filename, dest_local, **k):
+        if filename.endswith(".flac"):            # simulate a header cut short by big cover art
+            dest_local.write_bytes(b"fLaC")
+        else:
+            shutil.copy2(dev / filename, dest_local)
+        return True
+    pushed = []
+    monkeypatch.setattr(gb, "STATE", tmp_path / "state.json")
+    monkeypatch.setattr(gb.wd, "_bulk_device_scan", lambda storages: (files, {}))
+    monkeypatch.setattr(gb.wd, "_default_storages", lambda: [])
+    monkeypatch.setattr(gb.adb, "read_file_header_from_device", header)
+    monkeypatch.setattr(gb.adb, "read_file_from_device",
+                        lambda src_parts, filename, dest_local, **k: shutil.copy2(dev / filename, dest_local) or True)
+    monkeypatch.setattr(gb.adb, "copy_file_to_device",
+                        lambda src, dest_parts, **k: pushed.append((src.name, gb._read_tags(src)[3])) or True)
+    env["modal"] = {"tems": "Afrobeats"}
+    monkeypatch.setattr(sys, "argv", ["walkman_genre_backfill.py"])
+    assert gb.main() == 0
+    # both unknown-looking files resolve to the album's "Alt R&B"; the FLAC's
+    # full file shows its real genre, so only the MP3 is written
+    assert pushed == [("Tems - Born in the Wild - 03 Burning.mp3", "Alt R&B")]
