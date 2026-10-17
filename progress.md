@@ -5675,3 +5675,48 @@ Other findings (not fixed, mostly carried over from cont.79):
 - normalize: 92 folders no_tracklist, 119 unmatched (incl. "CD2 - 01 ..." filenames: _split_name keeps "CD2 - 01" in the title -> never matched).
 - Task 46 gate worked (rejected Obrigado 29s vs 153s, Tell Him Say 311s vs 234s). Quorum UNTRUSTED: Outro (Freddie Gibbs), Mac Miller We / 55 (pass 3).
 - favorites 1980/2270, playlists 2802/3214 unchanged.
+cont.81 later: fix committed (2360da8). Sandbox (a00825f2.../audit_review_sandbox) src == repo src except
+the new fix -> nothing to port; compile + GUI/pipeline imports + 79 Task 46-48/genre/multidisc tests pass.
+Multi-disc sweep (READ-ONLY, scratchpad multidisc_sweep.py, visible pwsh window; first bg attempt was
+reaped on low memory at ~3200/3491): 3491 album keys -> 1881 single-disc, 1539 no Deezer match,
+71 multi-disc (69 with gaps, 1548 missing, 291 "likely victims" = missing track sharing its per-disc
+number with a present track on another disc). Report: outputs/reports/multidisc_sweep.json(l).
+Heuristic over-counts: sweep picks Deezer's LARGEST edition (as normalize did), so super-deluxe/anniversary
+editions (Nevermind 30th, In Utero SD, Hybrid Theory 20th...) inflate it, and albums with 1 file on device
+are single liked songs, not losses. Standard editions with real album presence (plausible deletions):
+Mr. Morale 9, Goblin 3, Trilogy 9, Summertime '06 9, The Fall-Off 7, Latr 11, POMPEII // UTILITY 14,
+TA13OO 8, Songs In The Key Of Life 6, HARDSTONE PSYCHO 16, Don't Be Dumb 4, Heaven and Earth 2,
+Speedin' Bullet 2 Heaven 1 (~100 tracks). Unprovable without older logs. Only followed artists' albums
+get auto re-filled by catalog-fill; the rest need an explicit refetch.
+cont.81 later (2): multi-disc REFILL (scratchpad multidisc_refill.py, 13 albums, 99 likely-deleted
+tracks, durations attached for the Task 46 gate): downloaded 90 / failed 5 / transfer_fail 0
+(fails: Earl Da Bid [yt 531s vs 167s], AFRO, F.E.A.R.; Kamasi Street Fighter Mas [375 vs 358s];
+Weeknd Till Dawn). Log logs/multidisc_refill_2026-10-17.log. Downloader names multi-disc files
+"CD2 - 02 GLOCK.mp3" -> normalize can't parse the title (left alone, safe; not renumbered).
+STORAGE ROUTER BUG (user-reported, sandbox-fixed): adb_transfer.get_device_free_space /
+get_device_storage_pct_used ran `df -B1`; ZX500 toybox df -> "Unknown option B1" -> -1 for both
+storages -> pick_storage_balanced raised -> DEGRADED MODE, everything to SD, free-space check off.
+10.17 audit hit it 46x (52 SD vs 1 internal transfers). Fix: `df -k` x1024. Live: internal 15.6 GB/69%,
+SD 88.9 GB/62%, picks SD. No data impact (SD would have been chosen anyway at these fill levels).
+DESPLINTER DUPLICATES (sandbox): CORRECTION -- my earlier "597 identical-size pairs" was wrong:
+_bulk_device_scan returns sizes in its 2nd value; file dicts have no "size", so I compared None==None.
+Same flaw in walkman_album_normalize._rank (f.get("size") always 0 -> size never ranks keepers). Sandbox
+desplinter now: same name in canon folder + same size (from the sizes dict) + same on-device md5 ->
+soft-delete one copy to Music/.deleted/ (fav/pl copy kept + moved into place); otherwise old behaviour.
+Dry-run (logs/desplinter_dups_dryrun2_2026-10-17.log, sandbox, read-only): 357 split groups, 170 plain
+moves, 513 same-name same-size pairs -> 460 md5-identical (234 keep-fav-copy, 226 trash-split-copy),
+51 md5 differs (same size, different bytes -- likely tag edits; left alone), 2 unreadable (Salad Days NBSP).
+Tests: sandbox tests/test_df_and_desplinter_dups.py 5 pass; 3 behaviour tests fail on repo code.
+NOT ported yet -- awaiting user.
+
+### cont.81 -- CD-prefix naming fix + port (2026-10-17)
+Multi-disc downloads were named "Artist - Album - CD2 - 02 Title"; normalize/catalog-fill parse
+"NN Title", so those files never matched or renumbered. Now "Artist - Album - NN Title" with album-wide
+numbers (downloader._track_filename, path_utils.canonical_filename, audit, walkman_sync stems;
+downloader._deezer_album_meta positions = album-wide index). Legacy "CDx - " names: deluxe_merge._split_name
+strips the prefix; normalize._file_num returns "" for them (always renumbered/renamed).
+Regression (16 related test files, sandbox vs repo, test_T13 MusicBee deselected -- hangs on a real
+subprocess in both): 49 pre-existing fails/collection errors identical in both; 1 new =
+test_deezer_album_meta_picks_exact_album_and_caches expecting per-disc track_position -> updated to
+album-wide. Ported df -k fix, desplinter identical-dup resolution, CD-prefix fix + tests to repo.
+19/19 new+touched tests pass in repo.

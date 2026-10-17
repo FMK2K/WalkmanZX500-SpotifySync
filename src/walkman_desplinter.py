@@ -26,7 +26,10 @@ How:
     before — that left albums permanently folder-split.)
   - if the destination filename already exists, the file is left in place
     and logged as a duplicate for the dedup pass to resolve — never
-    overwritten
+    overwritten. 2026-10-17: dedup never resolved these (597 pairs, all
+    same-size, 482 with a fav/pl copy -> PROTECTED), so they stalled the audit
+    loop. Now: same size AND same on-device md5 -> soft-delete one copy to
+    Music/.deleted/ (the fav/pl copy is the one kept, moved into place)
   - cross-storage members (SD vs internal) are left alone
   - after a real run, now-empty source folders are rmdir'd
 
@@ -98,6 +101,8 @@ def main() -> int:
         print("no files — aborting")
         return 1
 
+    at = {(f["storage"], tuple(f["parts"]), f["filename"]): f for f in files}
+
     # group by (norm_artist, norm_album)
     groups: dict = collections.defaultdict(list)
     raw_names: dict = collections.defaultdict(collections.Counter)
@@ -113,6 +118,7 @@ def main() -> int:
 
     n_move = n_pin = n_collision = n_crossstorage = 0
     moves: list = []          # (src_path, dest_path, human_src, human_dest)
+    dups: list = []           # (src_f, canon_storage, canon_parts, src_path, dest_path, hs, hd)
     touched_src_folders: set = set()
 
     split_groups = 0
@@ -169,11 +175,51 @@ def main() -> int:
             src_root = adb._get_storage_path(st)
             src_path = src_root + "/" + "/".join(parts + [fn])
             dest_path = canon_dir + "/" + fn
+            if (canon_storage, tuple(canon_parts), fn) in at:
+                # sizes live in the scan's 2nd return value, not on the file dicts
+                s_src = _sizes.get((st, tuple(parts), fn))
+                s_dst = _sizes.get((canon_storage, tuple(canon_parts), fn))
+                if s_src and s_src == s_dst:
+                    dups.append((f, canon_storage, canon_parts, src_path, dest_path,
+                                 hp, _human(canon_storage, canon_parts, fn)))
+                    touched_src_folders.add((st, tuple(parts)))
+                    continue
             moves.append((src_path, dest_path, hp, _human(canon_storage, canon_parts, fn)))
             touched_src_folders.add((st, tuple(parts)))
 
     print(f"\nsplit album groups: {split_groups}")
     print(f"planned moves: {len(moves)}   pinned: {n_pin}   cross-storage skipped: {n_crossstorage}")
+    print(f"same-name same-size duplicates: {len(dups)}")
+
+    def _md5(path: str) -> str:
+        out = adb._adb_cmd(["shell", "sh", "-c", "md5sum " + adb._shell_quote(path)]) or ""
+        return out.split()[0] if out.split() else ""
+
+    n_dup = n_dup_skip = 0
+    for f, cst, cparts, src, dest, hs, hd in dups:
+        m1, m2 = _md5(src), _md5(dest)
+        if not m1 or m1 != m2:
+            n_dup_skip += 1
+            print(f"  DUP-SKIP (md5 {'unreadable' if not m1 else 'differs'}): {hs}")
+            continue
+        keep_src = hs in protected and hd not in protected
+        if keep_src:
+            print(f"  DUP  trash {hd}  (keep fav/pl copy {hs}, moved into place)")
+        else:
+            print(f"  DUP  trash {hs}  (identical copy kept at {hd})")
+        if not execute:
+            n_dup += 1
+            continue
+        if keep_src:
+            ok = (wd._soft_delete(cst, list(cparts), f["filename"])
+                  and adb._mv(src, dest))
+        else:
+            ok = wd._soft_delete(f["storage"], list(f["parts"]), f["filename"])
+        n_dup += bool(ok)
+        if not ok:
+            print(f"  DUP-FAILED {hs}")
+    print(f"identical duplicates {'resolved' if execute else 'to resolve'}: {n_dup}   "
+          f"skipped (md5): {n_dup_skip}")
 
     if not execute:
         for src, dest, hs, hd in moves[:40]:

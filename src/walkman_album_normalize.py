@@ -93,12 +93,17 @@ def _read_tracknum(local: Path) -> int:
 
 
 def _file_num(filename: str) -> str:
-    """The 'NN' currently in 'Artist - Album - NN Title.ext', or ''."""
+    """The 'NN' currently in 'Artist - Album - NN Title.ext', or ''. A legacy
+    'CD2 - NN Title' name returns '' -- its NN is per-disc, so the file is
+    always renumbered (and loses the CD prefix) once matched."""
     stem = os.path.splitext(filename)[0]
     bits = [b.strip() for b in stem.split(" - ")]
     if len(bits) < 3:
         return ""
-    m = dm._NUM.match(" - ".join(bits[2:]).strip())
+    rest = " - ".join(bits[2:]).strip()
+    if dm._CD.match(rest):
+        return ""
+    m = dm._NUM.match(rest)
     return m.group(0).strip().rstrip(".-").strip() if m else ""
 
 

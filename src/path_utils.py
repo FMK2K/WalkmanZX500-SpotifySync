@@ -77,7 +77,7 @@ def canonical_filename(track: dict, ext: str) -> str:
 
     Rules:
     - Track number zero-padded to 2 digits
-    - Multi-disc albums prefixed with CDx
+    - Multi-disc albums numbered album-wide (no CDx prefix since 2026-10-17)
     - Feature artists appended as '(feat. X, Y)' when not already in title
       and FEATURE_ARTISTS_IN_TITLE is True (default)
     - ext must include the leading dot, e.g. '.flac'
@@ -98,8 +98,9 @@ def canonical_filename(track: dict, ext: str) -> str:
             feat_joined = _pu_safe(", ".join(others), 60)
             feat_part   = f" (feat. {feat_joined})"
 
-    cd_part = f"CD{disc} - " if disc not in ("", "1") else ""
-    return f"{artist} - {album} - {cd_part}{num} {title}{feat_part}{ext}"
+    # 2026-10-17: no "CDx - " prefix -- normalize/catalog-fill parse "NN Title";
+    # multi-disc albums are numbered album-wide (Deezer meta / normalize).
+    return f"{artist} - {album} - {num} {title}{feat_part}{ext}"
 
 
 # ==========================================================================

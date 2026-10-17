@@ -116,7 +116,7 @@ def test_deezer_album_meta_picks_exact_album_and_caches(monkeypatch):
     m = dl._deezer_album_meta("Freddie Gibbs", TONITE)
     assert any("/album/2" in c for c in calls)          # exact name (& == and), right artist
     assert m == {"year": "2014", "cover": "c.jpg", "genre": "Rap/Hip Hop",
-                 "tracks": [("Outro", 10, 1)]}
+                 "tracks": [("Outro", 1, 1)]}   # album-wide position (2026-10-17)
     n = len(calls)
     dl._deezer_album_meta("Freddie Gibbs", TONITE)
     assert len(calls) == n                               # cached

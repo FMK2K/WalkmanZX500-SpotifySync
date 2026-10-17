@@ -2047,7 +2047,7 @@ class WalkmanSyncAgent:
                     raise   # propagates to consumer which stops the run
 
                 tmp_dir  = pathlib.Path(tempfile.mkdtemp())
-                # Canonical filename: Artist - Album - CDx - NN Title (feat. X).ext
+                # Canonical filename: Artist - Album - NN Title (feat. X).ext
                 album_artist = sanitize_name(track.get("album_artist") or track.get("artist", "Unknown"), 40)
                 album        = sanitize_name(track.get("album", "Unknown"), 60)
                 disc         = str(track.get("disc_number", "1"))
@@ -2072,8 +2072,8 @@ class WalkmanSyncAgent:
                     feat_part = f" (feat. {feat})" if feat else ""
                 else:
                     feat_part = ""
-                cd_part  = f"CD{disc} - " if disc not in ("", "1") else ""
-                stem     = f"{album_artist} - {album} - {cd_part}{num} {title}{feat_part}"
+                # 2026-10-17: no "CDx - " prefix (see downloader._track_filename)
+                stem     = f"{album_artist} - {album} - {num} {title}{feat_part}"
                 # ASCII-safe for Shell.Application CopyHere
                 import unicodedata as _ud
                 safe_stem = _ud.normalize("NFKD", stem).encode("ascii","ignore").decode("ascii")

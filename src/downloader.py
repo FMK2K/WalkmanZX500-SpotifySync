@@ -1155,9 +1155,9 @@ def _track_filename(track: dict) -> str:
     else:
         feat_part = ""
 
-    cd_part = f"CD{disc} - " if disc not in ("", "1") else ""
-
-    return f"{album_artist} - {album} - {cd_part}{num} {title}{feat_part}"
+    # 2026-10-17: no "CDx - " prefix -- normalize/catalog-fill parse "NN Title";
+    # multi-disc albums are numbered album-wide (Deezer meta / normalize).
+    return f"{album_artist} - {album} - {num} {title}{feat_part}"
 
 
 def _album_folder_name(track: dict) -> str:
@@ -2389,8 +2389,9 @@ def _deezer_album_meta(artist: str, album: str) -> dict:
                 "year":  (a.get("release_date") or "")[:4],
                 "cover": a.get("cover_xl") or "",
                 "genre": next((g["name"] for g in a.get("genres", {}).get("data", [])), ""),
-                "tracks": [(x.get("title", ""), x.get("track_position"), x.get("disk_number"))
-                           for x in t.get("data", [])],
+                # pos = album-wide position (track_position restarts per disc)
+                "tracks": [(x.get("title", ""), i, x.get("disk_number"))
+                           for i, x in enumerate(t.get("data", []), 1)],
             }
     except Exception as e:
         log.debug(f"  [Meta] Deezer album lookup failed for '{artist} - {album}': {e}")

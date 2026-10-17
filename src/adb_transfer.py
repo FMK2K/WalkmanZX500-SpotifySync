@@ -885,18 +885,21 @@ def get_device_free_space(device_name: str, storage_name: str) -> int:
         path = _get_storage_path(storage_name)
     except RuntimeError:
         return -1
-    out = _adb_cmd(["shell", "df", "-B1", path])
-    # df -B1 output:  Filesystem  Size  Used  Avail  Use%  Mounted on
+    # 2026-10-17: the ZX500's toybox df rejects -B1 ("Unknown option B1"), so
+    # this returned -1 on every call and the balanced router ran blind
+    # (DEGRADED MODE). -k works everywhere; values are KiB.
+    out = _adb_cmd(["shell", "df", "-k", path])
+    # df -k output:  Filesystem  1K-blocks  Used  Available  Use%  Mounted on
     # The path appears at the start of the data line (may wrap).
     for line in out.splitlines():
         m = re.search(r'\s+(\d+)\s+\d+%', line)
         if m:
-            return int(m.group(1))
+            return int(m.group(1)) * 1024
         # Some Android df variants: path  total  used  free  pct  mount
         cols = line.split()
         if len(cols) >= 4 and cols[0] == path:
             try:
-                return int(cols[3])
+                return int(cols[3]) * 1024
             except ValueError:
                 pass
     return -1
@@ -910,7 +913,7 @@ def get_device_storage_pct_used(storage_name: str) -> float:
         path = _get_storage_path(storage_name)
     except RuntimeError:
         return -1.0
-    out = _adb_cmd(["shell", "df", "-B1", path])
+    out = _adb_cmd(["shell", "df", "-k", path])
     for line in out.splitlines():
         m = re.search(r'\s+(\d+)%', line)
         if m:

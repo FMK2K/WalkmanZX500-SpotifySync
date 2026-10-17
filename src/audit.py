@@ -2008,7 +2008,7 @@ def _tidal_download_flac(artist: str, title: str, output_dir: str) -> pathlib.Pa
 def _canonical_filename(tags: dict, suffix: str) -> str:
     """
     Build canonical device filename from tags dict:
-    Artist - Album - CDx - NN Title (feat. X, Y).ext
+    Artist - Album - NN Title (feat. X, Y).ext
     """
     aa    = sanitize_name(tags.get("album_artist") or tags.get("artist") or "Unknown", 40)
     alb   = sanitize_name(tags.get("album") or "Unknown", 60)
@@ -2021,10 +2021,10 @@ def _canonical_filename(tags: dict, suffix: str) -> str:
     feat_part = ""
     if "(feat." in title.lower() or "(ft." in title.lower():
         feat_part = ""  # already in title
-    cd_part = f"CD{disc} - " if disc not in ("", "0", "1") else ""
-
+    # 2026-10-17: no "CDx - " prefix -- normalize/catalog-fill parse "NN Title";
+    # multi-disc albums are numbered album-wide (Deezer meta / normalize).
     # Compose stem - don't truncate title portion, only limit total length
-    stem = f"{aa} - {alb} - {cd_part}{num} {title}{feat_part}"
+    stem = f"{aa} - {alb} - {num} {title}{feat_part}"
     # ASCII-safe for Shell.Application
     stem = unicodedata.normalize("NFKD", stem).encode("ascii", "ignore").decode("ascii")
     stem = re.sub(r'[\\/:*?"<>|]', "_", stem).strip(". ")

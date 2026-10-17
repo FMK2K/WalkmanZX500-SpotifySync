@@ -77,6 +77,8 @@ def _base_album(name: str) -> str:
 
 
 _NUM = re.compile(r"^\d{1,3}(?:-\d{1,3})?[\s.\-]+")
+# legacy multi-disc names: "Artist - Album - CD2 - 02 Title" (pre-2026-10-17)
+_CD = re.compile(r"^CD\d{1,2}\s*-\s*", re.I)
 
 
 def _split_name(filename: str):
@@ -85,7 +87,7 @@ def _split_name(filename: str):
     if len(bits) >= 3:
         # bits[2:] still carries the leading "NN " track number — strip it so
         # `title` is the bare song title.
-        title = _NUM.sub("", " - ".join(bits[2:])).strip()
+        title = _NUM.sub("", _CD.sub("", " - ".join(bits[2:]))).strip()
         return bits[0], bits[1], title
     return None, None, None
 
