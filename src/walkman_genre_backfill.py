@@ -121,9 +121,11 @@ def resolve_genres(tags: dict, unknown: list) -> dict:
         for src, g in (
             ("album",   lambda: _majority(by_folder[(key[0], key[1])])),
             ("cache",   lambda: hit.get("genre", "") if isinstance(hit, dict) else ""),
-            ("library", lambda: graph.artist_modal.get(na, "") if graph else ""),
-            ("device",  lambda: _majority(by_artist[na])),
-            ("graph",   lambda: (gg.infer_genre_for_artist(graph, artist) or "") if graph else ""),
+            # artist-based sources need an artist -- a blank one (unreadable
+            # header) would pool every other blank-artist file into one vote
+            ("library", lambda: graph.artist_modal.get(na, "") if graph and na else ""),
+            ("device",  lambda: _majority(by_artist[na]) if na else ""),
+            ("graph",   lambda: (gg.infer_genre_for_artist(graph, artist) or "") if graph and na else ""),
             ("deezer",  lambda: gc._normalize_genre(dl._deezer_album_meta(artist, album).get("genre", ""))
                                  if artist and album else ""),
         ):

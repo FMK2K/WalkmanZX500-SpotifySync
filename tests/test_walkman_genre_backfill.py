@@ -119,3 +119,11 @@ def test_main_never_overwrites_a_real_genre_hidden_by_short_header(monkeypatch, 
     # both unknown-looking files resolve to the album's "Alt R&B"; the FLAC's
     # full file shows its real genre, so only the MP3 is written
     assert pushed == [("Tems - Born in the Wild - 03 Burning.mp3", "Alt R&B")]
+
+
+def test_blank_artist_never_borrows_other_blank_files_genre(env):
+    other = K("Somebody - Else", "x.flac")
+    blank = K("Denzel Curry - ii", "y.flac")
+    tags = {other: ["", "", "", "East Coast Rap"],      # unreadable header, real genre
+            blank: ["", "", "", ""]}                     # unreadable header, other folder
+    assert gb.resolve_genres(tags, [blank]) == {}
