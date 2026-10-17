@@ -338,12 +338,19 @@ def fetch_album_tracklist(album_id) -> list[dict]:
     same shape spotify_album_meta()["tracks"] uses so callers can treat the
     two interchangeably; duration_s is Deezer-only (0 if absent/failed).
     [] on failure.
+
+    2026-10-17: track_number is the album-wide POSITION, not Deezer's
+    per-disc track_position — on multi-disc albums that restarts at 1 per
+    disc, so normalize keyed N95 (disc 1 #2) and Crown (disc 2 #2) to the
+    same slot and hard-deleted one as a "dup". limit=1000: the endpoint
+    pages at 25, which silently truncated Donda & co.
     """
     if not album_id:
         return []
     try:
         import requests
-        r = requests.get(f"{_DEEZER_API}/album/{album_id}/tracks", timeout=15)
+        r = requests.get(f"{_DEEZER_API}/album/{album_id}/tracks",
+                         params={"limit": 1000}, timeout=15)
         items = r.json().get("data", []) or []
     except Exception as e:
         log.debug(f"  [ArtistCompleteness] deezer tracks(album_id={album_id}) failed: {e}")
@@ -351,7 +358,7 @@ def fetch_album_tracklist(album_id) -> list[dict]:
     return [
         {"title": t.get("title", ""),
          "artists": [t.get("artist", {}).get("name", "")] if t.get("artist") else [],
-         "track_number": t.get("track_position", i),
+         "track_number": i,
          "duration_s": t.get("duration", 0) or 0}
         for i, t in enumerate(items, 1)
     ]

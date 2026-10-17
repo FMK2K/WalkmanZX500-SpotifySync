@@ -5646,3 +5646,32 @@ backfill tool (f797463, 5da90ee, 8077157). Born in the Wild: all 18 on device. I
 intact. Duplicate deletes (18 Free Mind.mp3, 03 Burning.mp3) BLOCKED by auto-mode classifier -> user.
 Genre dry-run (read-only, 11,182 files): 6,320 unknown, ~6,200 resolvable (album 2462, library 1419,
 device ~913, graph 812, deezer ~424-576, cache 78), ~60-155 unresolved. Write run awaiting user go-ahead.
+
+## Session: 2026-10-17 cont.81 — read GUI_Audit_10.17.26.txt (real --execute, --force-audit --folder-audit)
+02:01 -> 05:18 (11787s ~3h16m), child exit 0, canary OK, every stage exit 0.
+Trail 421 -> 411 -> 410: hit the 3-pass cap, did NOT converge (cont.79 was 548 -> 481).
+**DATA-LOSS BUG FOUND + FIXED (uncommitted): multi-disc albums.** Deezer
+/album/{id}/tracks restarts track_position per disc; normalize's by_canon is
+keyed by that number, so N95 (disc1 #2) and Crown (disc2 #2) shared slot 2 and
+the lower-ranked file was HARD-deleted as a "dup". Every one of this run's 26
+normalize DEL lines (10 unique files x 2-3 passes) was this bug: Mr. Morale
+(N95, Worldwide Steppers, Rich (Interlude), Rich Spirit, We Cry Together,
+Purple Hearts) + Goblin (Burger, Untitled 63, Radicals, Steak Sauce). These are the
+SAME tracks catalog-fill re-downloaded each pass -> download/delete loop. The
+Mr. Morale folder is missing exactly the disc-1 tracks whose number collides with
+a disc-2 file, so earlier normalize runs (since cont.50) almost certainly deleted
+the originals the same way; scope across other multi-disc albums is UNKNOWN (no
+older normalize logs on disk). Also: the endpoint pages at 25 -> Donda (27) /
+Donda Deluxe (32) etc. were truncated (verified live).
+Fix: album_completeness.fetch_album_tracklist -> track_number = album-wide
+position (enumerate), params limit=1000. Only normalize + deluxe_merge read
+track_number. Effect on next run: multi-disc keepers get renumbered/TRCK-retagged
+to one 1..N sequence (e.g. 02 Crown -> 11 Crown). New tests/test_tracklist_multidisc.py
+(fails on old code). Related test files 167F/103P before == 167F/104P after.
+Other findings (not fixed, mostly carried over from cont.79):
+- desplinter: ~632 planned moves / 627 COLLISION per pass, 304 pinned, 138 cross-storage; Salad Days 5 MV-FAILED (NBSP) still.
+- dedup: same 3 fail every pass (Grizzly Bear New Moon + Muni Long PROTECTED just-written; Rainbow).
+- year backfill: written=0, ~270 no-year-found, 24 failed, every pass (stage is a no-op).
+- normalize: 92 folders no_tracklist, 119 unmatched (incl. "CD2 - 01 ..." filenames: _split_name keeps "CD2 - 01" in the title -> never matched).
+- Task 46 gate worked (rejected Obrigado 29s vs 153s, Tell Him Say 311s vs 234s). Quorum UNTRUSTED: Outro (Freddie Gibbs), Mac Miller We / 55 (pass 3).
+- favorites 1980/2270, playlists 2802/3214 unchanged.
