@@ -5720,3 +5720,19 @@ subprocess in both): 49 pre-existing fails/collection errors identical in both; 
 test_deezer_album_meta_picks_exact_album_and_caches expecting per-disc track_position -> updated to
 album-wide. Ported df -k fix, desplinter identical-dup resolution, CD-prefix fix + tests to repo.
 19/19 new+touched tests pass in repo.
+
+### cont.81 -- desplinter --execute (2026-10-17, repo da9bced, logs/desplinter_execute_2026-10-17.log)
+357 split groups. Identical dups resolved 460 (soft delete -> Music/.deleted/), 53 skipped (51 md5
+differs + 2 Salad Days unreadable). Plain moves: 52 done, 115 COLLISION (same name, different/unknown
+size -> left for dedup), Salad Days NBSP MV-FAILED. 53 empty source folders removed. Exit 0.
+Next: user GUI audit to check convergence.
+
+### cont.81 -- desplinter collision rule (2026-10-17)
+Same name (== same format) at the canonical folder, DIFFERENT size: fav/pl copy wins, else the larger
+file; loser soft-deleted to Music/.deleted/. Unknown size -> left in place. Tracks files as they move
+(two split copies heading to an absent canonical file collide mid-run). Dry-run now simulates the same.
+Sandbox dry-run on device (post-execute library): split groups 140 (was 357), 118 planned moves ->
+88 collisions resolved (74 fav/pl-decided, 14 size-decided: 12 within 5%, Romeo Santos "(Edit)"
+10.5MB vs 3.8MB, IGOR 04 615K vs 264K -- both tiny/broken), 30 plain moves, 0 left for dedup;
+53 same-size md5-differs pairs still left alone. 10/10 desplinter tests. Applied by the next audit's
+desplinter stage (no separate --execute run).

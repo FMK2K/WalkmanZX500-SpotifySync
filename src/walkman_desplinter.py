@@ -29,7 +29,10 @@ How:
     overwritten. 2026-10-17: dedup never resolved these (597 pairs, all
     same-size, 482 with a fav/pl copy -> PROTECTED), so they stalled the audit
     loop. Now: same size AND same on-device md5 -> soft-delete one copy to
-    Music/.deleted/ (the fav/pl copy is the one kept, moved into place)
+    Music/.deleted/ (the fav/pl copy is the one kept, moved into place).
+    Same name, DIFFERENT size (same name == same format): the fav/pl copy
+    wins, else the larger file; the other is soft-deleted. Unknown size ->
+    left in place as before.
   - cross-storage members (SD vs internal) are left alone
   - after a real run, now-empty source folders are rmdir'd
 
@@ -117,7 +120,7 @@ def main() -> int:
         raw_names[key][(artist, album)] += 1
 
     n_move = n_pin = n_collision = n_crossstorage = 0
-    moves: list = []          # (src_path, dest_path, human_src, human_dest)
+    moves: list = []          # (src_f, canon_storage, canon_parts, src_path, dest_path, hs, hd)
     dups: list = []           # (src_f, canon_storage, canon_parts, src_path, dest_path, hs, hd)
     touched_src_folders: set = set()
 
@@ -184,12 +187,18 @@ def main() -> int:
                                  hp, _human(canon_storage, canon_parts, fn)))
                     touched_src_folders.add((st, tuple(parts)))
                     continue
-            moves.append((src_path, dest_path, hp, _human(canon_storage, canon_parts, fn)))
+            moves.append((f, canon_storage, canon_parts, src_path, dest_path,
+                          hp, _human(canon_storage, canon_parts, fn)))
             touched_src_folders.add((st, tuple(parts)))
 
     print(f"\nsplit album groups: {split_groups}")
     print(f"planned moves: {len(moves)}   pinned: {n_pin}   cross-storage skipped: {n_crossstorage}")
     print(f"same-name same-size duplicates: {len(dups)}")
+
+    # device path -> (size, fav/pl protected); follows files as they move
+    roots = {st: adb._get_storage_path(st) for st in {k[0] for k in _sizes}}
+    dinfo = {roots[st] + "/" + "/".join(list(p) + [fn]): (sz, _human(st, list(p), fn) in protected)
+             for (st, p, fn), sz in _sizes.items()}
 
     def _md5(path: str) -> str:
         out = adb._adb_cmd(["shell", "sh", "-c", "md5sum " + adb._shell_quote(path)]) or ""
@@ -218,18 +227,17 @@ def main() -> int:
         n_dup += bool(ok)
         if not ok:
             print(f"  DUP-FAILED {hs}")
+        elif keep_src:
+            dinfo[dest] = dinfo.pop(src, (None, False))
     print(f"identical duplicates {'resolved' if execute else 'to resolve'}: {n_dup}   "
           f"skipped (md5): {n_dup_skip}")
 
     if not execute:
-        for src, dest, hs, hd in moves[:40]:
+        for _f, _cs, _cp, src, dest, hs, hd in moves[:40]:
             print(f"  MOVE {hs}\n    -> {hd}")
         if len(moves) > 40:
             print(f"  ... and {len(moves) - 40} more")
-        print("\nDRY-RUN — pass --execute to move")
-        return 0
 
-    # ── execute ──────────────────────────────────────────────────────────────
     import subprocess
 
     def _exists(path: str) -> bool:
@@ -238,10 +246,32 @@ def main() -> int:
         except Exception:
             return False
 
-    for i, (src, dest, hs, hd) in enumerate(moves, 1):
-        if _exists(dest):
-            n_collision += 1
-            print(f"  COLLISION (left in place for dedup): {hs}")
+    n_coll = 0
+    for i, (f, cst, cparts, src, dest, hs, hd) in enumerate(moves, 1):
+        if dest in dinfo or (execute and _exists(dest)):
+            s_src, p_src = dinfo.get(src, (None, False))
+            s_dst, p_dst = dinfo.get(dest, (None, False))
+            if not s_src or not s_dst or (s_src == s_dst and p_src == p_dst):
+                n_collision += 1
+                print(f"  COLLISION (left in place for dedup): {hs}")
+                continue
+            keep_src = p_src > p_dst or (p_src == p_dst and s_src > s_dst)
+            why = "fav/pl" if p_src != p_dst else f"{max(s_src, s_dst)} B > {min(s_src, s_dst)} B"
+            print(f"  COLL trash {hd if keep_src else hs}  (kept {hs if keep_src else hd}: {why})")
+            if execute:
+                ok = (wd._soft_delete(cst, list(cparts), f["filename"]) and adb._mv(src, dest)
+                      if keep_src else wd._soft_delete(f["storage"], list(f["parts"]), f["filename"]))
+                if not ok:
+                    print(f"  COLL-FAILED {hs}")
+                    continue
+            n_coll += 1
+            moved = dinfo.pop(src, (None, False))
+            if keep_src:
+                dinfo[dest] = moved
+            continue
+        if not execute:
+            n_move += 1
+            dinfo[dest] = dinfo.pop(src, (None, False))
             continue
         try:
             ok = adb._mv(src, dest)
@@ -250,12 +280,17 @@ def main() -> int:
             continue
         if ok:
             n_move += 1
+            dinfo[dest] = dinfo.pop(src, (None, False))
         else:
             print(f"  MV-FAILED {hs}")
         if i % 100 == 0:
             print(f"  ... {i}/{len(moves)}")
 
-    print(f"\nmoved: {n_move}   collisions left for dedup: {n_collision}")
+    print(f"collisions {'resolved' if execute else 'to resolve'} (fav/pl or larger kept): {n_coll}")
+    print(f"\n{'moved' if execute else 'would move'}: {n_move}   collisions left for dedup: {n_collision}")
+    if not execute:
+        print("\nDRY-RUN — pass --execute to move")
+        return 0
 
     if do_rmdir and touched_src_folders:
         n_rm = 0

@@ -27,7 +27,7 @@ def _f(parts, fn, size):
     return {"storage": "SD card", "parts": parts, "filename": fn, "size": size}
 
 
-def _run(monkeypatch, files, protected, md5s, execute=True):
+def _run(monkeypatch, files, protected, md5s, execute=True, on_device=True):
     trashed, moved = [], []
     sizes = {(f["storage"], tuple(f["parts"]), f["filename"]): f.pop("size") for f in files}
     monkeypatch.setattr(wd, "_bulk_device_scan", lambda st: (files, sizes))
@@ -35,7 +35,7 @@ def _run(monkeypatch, files, protected, md5s, execute=True):
     monkeypatch.setattr(wd, "_load_favplaylist_protected_paths", lambda: set(protected))
     monkeypatch.setattr(wd, "_soft_delete", lambda st, parts, fn, **kw: trashed.append((tuple(parts), fn)) or True)
     monkeypatch.setattr(adb, "_get_storage_path", lambda s: "/sd")
-    monkeypatch.setattr(adb, "_exists", lambda p: True)
+    monkeypatch.setattr(adb, "_exists", lambda p: on_device)
     monkeypatch.setattr(adb, "_mv", lambda a, b: moved.append((a, b)) or True)
     monkeypatch.setattr(adb, "_adb_cmd", lambda args, **kw:
                         f"{md5s.get(args[-1].split('md5sum ')[-1].strip(chr(39)), '')}  x")
@@ -64,15 +64,54 @@ def test_fav_copy_is_kept_and_moved_into_place(monkeypatch):
     assert moved == [(f"/sd/Music/Goblin/{FN}", f"/sd/Music/Tyler/Goblin/{FN}")]
 
 
-def test_md5_mismatch_or_size_mismatch_touches_nothing(monkeypatch):
+def test_md5_mismatch_touches_nothing(monkeypatch):
     files = [_f(CANON, FN, 100), _f(SPLIT, FN, 100), _f(CANON, "Tyler - Goblin - 02 Sandwitches.mp3", 5)]
     md5s = {f"/sd/Music/Goblin/{FN}": "aa", f"/sd/Music/Tyler/Goblin/{FN}": "bb"}
     assert _run(monkeypatch, files, [], md5s) == ([], [])
-    files = [_f(CANON, FN, 100), _f(SPLIT, FN, 99), _f(CANON, "Tyler - Goblin - 02 Sandwitches.mp3", 5)]
-    assert _run(monkeypatch, files, [], md5s) == ([], [])   # size differs: no md5, no trash
+
+
+S2 = "Tyler - Goblin - 02 Sandwitches.mp3"
+
+
+def test_collision_smaller_split_copy_is_trashed(monkeypatch):
+    files = [_f(CANON, FN, 100), _f(SPLIT, FN, 99), _f(CANON, S2, 5)]
+    assert _run(monkeypatch, files, [], {}) == ([(tuple(SPLIT), FN)], [])
+
+
+def test_collision_larger_split_copy_replaces_canon(monkeypatch):
+    files = [_f(CANON, FN, 100), _f(SPLIT, FN, 150), _f(CANON, S2, 5)]
+    assert _run(monkeypatch, files, [], {}) == (
+        [(tuple(CANON), FN)], [(f"/sd/Music/Goblin/{FN}", f"/sd/Music/Tyler/Goblin/{FN}")])
+
+
+def test_collision_fav_copy_wins_even_if_smaller(monkeypatch):
+    files = [_f(CANON, FN, 100), _f(SPLIT, FN, 50), _f(CANON, S2, 5)]
+    trashed, moved = _run(monkeypatch, files, [f"SD card/Music/Goblin/{FN}"], {})
+    assert trashed == [(tuple(CANON), FN)]
+    assert moved == [(f"/sd/Music/Goblin/{FN}", f"/sd/Music/Tyler/Goblin/{FN}")]
+
+
+def test_two_split_copies_collide_mid_run(monkeypatch):
+    # canon folder lacks the file; both split copies head there: one moves, the larger is kept
+    other = ["Music", "Music", "Goblin"]
+    files = [_f(CANON, S2, 5), _f(CANON, "Tyler - Goblin - 03 Radicals.mp3", 5),
+             _f(SPLIT, FN, 80), _f(other, FN, 120)]
+    trashed, moved = _run(monkeypatch, files, [], {}, on_device=False)
+    dest = f"/sd/Music/Tyler/Goblin/{FN}"
+    assert all(m[1] == dest for m in moved)
+    # whichever order: the 80-byte copy ends up trashed, the 120-byte copy ends up at dest
+    assert moved[-1][0] == f"/sd/Music/Music/Goblin/{FN}"
+    assert trashed in ([(tuple(SPLIT), FN)], [(tuple(CANON), FN)])
+
+
+def test_unknown_size_collision_touches_nothing(monkeypatch):
+    files = [_f(CANON, FN, None), _f(SPLIT, FN, 99), _f(CANON, S2, 5)]
+    assert _run(monkeypatch, files, [], {}) == ([], [])
 
 
 def test_dry_run_changes_nothing(monkeypatch):
     files = [_f(CANON, FN, 100), _f(SPLIT, FN, 100), _f(CANON, "Tyler - Goblin - 02 Sandwitches.mp3", 5)]
     md5s = {f"/sd/Music/Goblin/{FN}": "aa", f"/sd/Music/Tyler/Goblin/{FN}": "aa"}
     assert _run(monkeypatch, files, [], md5s, execute=False) == ([], [])
+    files = [_f(CANON, FN, 100), _f(SPLIT, FN, 150), _f(CANON, S2, 5)]
+    assert _run(monkeypatch, files, [], {}, execute=False) == ([], [])
