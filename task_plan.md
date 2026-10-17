@@ -4741,7 +4741,7 @@ cleanup of the overnight wrong files) still needs user approval.
   match: e.g. JACKBOYS is credited to artist "JACKBOYS"). yt-dlp 403'd live,
   so the untagged-file branch is unit-tested only.
 
-## Task 47 (2026-10-15, PLANNED) -- every download gets complete, correct tags
+## Task 47 (2026-10-15, DONE 47.1-47.4 cont.80; 47.5 tool built, device run pending) -- every download gets complete, correct tags
 User: "make sure any downloaded song is correctly tagged -- tags are necessary
 for it to appear in the intended album, artist catalog, genre".
 ### Root causes
@@ -4781,3 +4781,22 @@ R3 No genre stage reaches new downloads: the spiral "tag" stage works per
 47.5 (needs approval, device) one-off retag of tracks downloaded by
      catalog-fill/mislabel that still carry genre "Unknown".
 ### Status: PLANNED -- build in sandbox after Task 46 is ported.
+
+## Task 48 — Link Sync log fixes (cont.80, 2026-10-17) — DONE, ported
+- 48.1 device_library._title_keys strips the track number from the bare-title
+  segment (+ keeps the raw title for "7 Rings"/"23"). has_track on the device's
+  own files: ~28/11,259 -> 10,425/11,242 (rest = folder-name mismatches).
+- 48.2 downloader._download_full_album: quorum `completed: False` raises ->
+  retry, then counted failed, not added to dev_lib (matches per-track/salvage).
+- 48.3 main._run_cli_mode + _restar_favorites_gui: viewer writes go through
+  _to_win() (swallows TclError) so closing the window keeps draining the child.
+- Tests: tests/test_link_sync_fixes.py (10). Targeted 52/52 pass.
+- Pending: full-suite regression run (needs user go-ahead; last run was
+  memory-reaped), then port with Task 47. Device duplicates (Free Mind x2,
+  Burning flac+mp3) need user approval to delete.
+- Full suite (sandbox, 2026-10-17): 663F/716P/28E — identical failure set to the
+  Task 46 baseline (663F/697P), +19 passes = new Task 47/48 tests. Ported with Task 47.
+- Task 47 genre now mapped via genre_client._normalize_genre (Rap/Hip Hop -> Hip-Hop).
+- Task 47.5: src/walkman_genre_backfill.py (album > cache > library > device >
+  graph > Deezer-normalized; resumable; recovery stash). 12 tests. Device run:
+  dry-run first, then write — needs user go-ahead per run.

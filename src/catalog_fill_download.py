@@ -46,7 +46,9 @@ def _mk_track(artist: str, title: str, album: str) -> dict:
     return {
         "id": syn, "title": title, "artist": artist, "artists": [artist],
         "album": album, "album_artist": artist, "album_id": "",
-        "track_number": 1, "disc_number": 1, "is_liked": False,
+        # Task 47: track/disc number left unset on purpose -- the downloader
+        # fills them from the intended Deezer album (was a hard-coded 1).
+        "is_liked": False,
         "_completeness_fill": True, "_reason": "artist-catalog-gap",
     }
 

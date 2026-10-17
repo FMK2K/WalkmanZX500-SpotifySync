@@ -274,10 +274,15 @@ def _title_keys(raw_stem: str) -> list[str]:
       - full stem after stripping leading track number
       - last segment after splitting on " - "  (bare title)
       - feat-stripped variants of both of the above
+    The track number is stripped from the bare-title segment too
+    ("A - B - 03 Burning" -> "burning"; it used to key as "03 burning" and
+    never match), and the unstripped title is kept so a title that really
+    starts with a number ("7 Rings") still matches its own file.
     """
-    stem = re.sub(r"^\d{1,3}[\s\-\.]+", "", raw_stem).strip()
+    num = lambda s: re.sub(r"^\d{1,3}[\s\-\.]+", "", s).strip()
+    stem = num(raw_stem)
     parts = [p.strip() for p in stem.split(" - ")]
-    candidates = [stem, parts[-1]] if len(parts) >= 2 else [stem]
+    candidates = [stem, parts[-1], num(parts[-1])] if len(parts) >= 2 else [stem, raw_stem.strip()]
     result = []
     for c in candidates:
         result.append(_norm(c))

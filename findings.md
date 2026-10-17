@@ -1309,3 +1309,27 @@ the actual 42/100 MATCH-rate gap found this session needs either Task
 folder-matching heuristic (nested-path-aware) to really close -- flagging
 this honestly rather than claiming the two sandbox fixes alone would have
 produced 246/246 on the real device.
+
+## cont.80 (2026-10-17) — Link Sync GUI log review (Tems x2 albums)
+Codebase unchanged since 1415ff1. Root causes, all verified offline (device cache + code, no device ops):
+1. **device_library._title_keys never strips the track number from the
+   " - "-split title segment.** `"Tems - Born in the Wild - 03 Burning"` keys
+   as `"03 burning"`; a lookup for "Burning" keys as `"burning"` -> miss.
+   Replayed on state/.walkman_device_lib_cache.json: 11,231 of 11,259 device
+   files use that canonical name => has_track()/has_track_as_flac() are False
+   for ~all of them. Pre-dates Task 44 (same line in 1f547dd).
+2. Album-wise `_download_full_album` re-downloads the WHOLE monochrome tracklist,
+   relying on (1) to skip present tracks -> duplicates: Free Mind
+   ("18 Free Mind.mp3" + "03 Free Mind.mp3"), Burning ("03 Burning.flac" + ".mp3").
+   walkman_link_sync had already excluded those + retagged them in place.
+3. `transferred += 1` even when quorum says `completed: False`
+   (01 Interference: QUORUM_FAILED but "7 transferred, 0 failed").
+4. main._run_cli_mode: closing the viewer window makes `st.insert` raise
+   TclError -> caught as "Failed to launch", stdout pipe no longer drained.
+5. Router free=-1 for both storages while SDFreeCache reads 89 GB via adb df
+   -> DEGRADED MODE every run (noise, routes to SD anyway).
+6. Born in the Wild run (PID 45908) found stuck ~9 min in COM fallback
+   `_verify_com_copy` sleep/retry loop after track 09 (00:19).
+Noise, not bugs: Spotify 403 (premium) -> scrape fallback OK; MusicBrainz
+OFFLINE_PROVIDER_ACCESS_BLOCKED (OFFLINE_MODE) -> fail-open to Phase 1;
+MK37 mandatory-module warnings; streamrip's own "01." prefixes (renamed by us).

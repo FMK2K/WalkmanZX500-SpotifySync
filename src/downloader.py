@@ -2351,6 +2351,110 @@ def _deezer_search_track_url(artist: str, title: str, duration_ms: int = 0) -> s
     return None
 
 
+# Task 47 — complete tags on every download. `_tag_file` writes whatever the
+# track dict holds and defaults the rest (track "1", genre "Unknown", no
+# year), so thin requests (catalog-fill / mislabel `_mk_track`) produced
+# "...Tonite Show... - 01 Outro" (really track 10) with genre Unknown.
+# `_fill_missing_meta` fills ONLY missing fields, once, on a waterfall
+# success — naming and tagging both read the same dict afterwards.
+_ALBUM_META: dict = {}
+_GENRE_GRAPH: list = []          # [GenreGraph] once loaded
+
+
+def _deezer_get(url: str) -> dict:
+    import urllib.request, json as _j
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return _j.loads(r.read().decode())
+
+
+def _deezer_album_meta(artist: str, album: str) -> dict:
+    """{year, cover, genre, tracks: [(title, pos, disc)]} for the intended album, {} if not found."""
+    key = (_nm(artist), _nm(album))
+    if key in _ALBUM_META:
+        return _ALBUM_META[key]
+    meta: dict = {}
+    try:
+        import urllib.parse
+        items = _deezer_get("https://api.deezer.com/search/album?q="
+                            + urllib.parse.quote(f"{artist} {album}") + "&limit=10").get("data", [])
+        items = [i for i in items if _names_match(album, i.get("title", ""))
+                 and _names_match(artist, i.get("artist", {}).get("name", ""))]
+        items.sort(key=lambda i: _nm(i.get("title", "")) != _nm(album))   # exact name first
+        if items:
+            aid = items[0]["id"]
+            a = _deezer_get(f"https://api.deezer.com/album/{aid}")
+            t = _deezer_get(f"https://api.deezer.com/album/{aid}/tracks?limit=300")
+            meta = {
+                "year":  (a.get("release_date") or "")[:4],
+                "cover": a.get("cover_xl") or "",
+                "genre": next((g["name"] for g in a.get("genres", {}).get("data", [])), ""),
+                "tracks": [(x.get("title", ""), x.get("track_position"), x.get("disk_number"))
+                           for x in t.get("data", [])],
+            }
+    except Exception as e:
+        log.debug(f"  [Meta] Deezer album lookup failed for '{artist} - {album}': {e}")
+    _ALBUM_META[key] = meta
+    return meta
+
+
+def _artist_modal_genre(artist: str) -> str:
+    """The library's own canonical genre for this artist (genre_graph), or ''."""
+    try:
+        import genre_graph as _gg
+        if not _GENRE_GRAPH:
+            _GENRE_GRAPH.append(_gg.load_graph())
+        return _GENRE_GRAPH[0].artist_modal.get(_gg._norm_artist(artist)) or ""
+    except Exception:
+        return ""
+
+
+def _fill_missing_meta(track: dict, path: pathlib.Path) -> None:
+    def missing(k):
+        return not track.get(k) or track.get(k) == "Unknown"
+
+    artist, title, album = track.get("artist", ""), track.get("title", ""), track.get("album", "")
+    if album and any(missing(k) for k in ("track_number", "release_year", "album_image")):
+        meta = _deezer_album_meta(track.get("album_artist") or artist, album)
+        for t, pos, disc in meta.get("tracks", []):
+            if pos and _names_match(title, t):
+                if missing("track_number"):
+                    track["track_number"] = pos
+                if missing("disc_number") and disc:
+                    track["disc_number"] = disc
+                break
+        if missing("release_year") and meta.get("year"):
+            track["release_year"] = meta["year"]
+        if missing("album_image") and meta.get("cover"):
+            track["album_image"] = meta["cover"]
+    else:
+        meta = {}
+
+    try:
+        tags = (MutagenFile(str(path), easy=True) or {}).get
+    except Exception:
+        tags = {}.get
+    def tag(k):
+        v = tags(k) or [""]
+        return str(v[0]).strip()
+    def num(k):                                  # "7/12" -> "7"
+        return tag(k).split("/")[0].strip()
+    if missing("track_number") and num("tracknumber"):
+        track["track_number"] = num("tracknumber")
+    if missing("disc_number") and num("discnumber"):
+        track["disc_number"] = num("discnumber")
+    if missing("release_year") and tag("date")[:4]:
+        track["release_year"] = tag("date")[:4]
+    if missing("genre"):
+        raw = tag("genre") or meta.get("genre") or ""
+        try:                                    # Deezer/streamrip names -> library vocabulary
+            import genre_client as _gc
+            raw = _gc._normalize_genre(raw) or raw
+        except Exception:
+            pass
+        track["genre"] = _artist_modal_genre(artist) or raw or "Unknown"
+
+
 def _wrong_track_reason(path: pathlib.Path, artist: str, title: str, duration_ms: int) -> str | None:
     """Task 46 waterfall gate: why `path` is not the requested track, or None."""
     try:
@@ -2983,6 +3087,7 @@ def _download_with_waterfall(
                 why = _wrong_track_reason(files[0], artist, title, _dur_ms)
                 if not why:
                     log.info(f"  [Waterfall] {provider} succeeded  '{title}' -> {files[0].name}")
+                    _fill_missing_meta(track, files[0])     # Task 47
                     _provider_record_success(provider)
                     return files, provider
                 # Task 46: a search miss, not a provider fault — no circuit-breaker hit.
@@ -3558,9 +3663,11 @@ def _download_full_album(
                             device_relpath=_device_relpath,
                         )
                         if not _result.get("completed"):
-                            log.warning(
-                                f"  [MK37/S2/FullAlbum] transfer not completed: "
-                                f"{_result.get('reason')} tier={_result.get('effective_tier')}"
+                            # same as the per-track/salvage paths: a failed
+                            # quorum is a failed transfer (retry, then count it)
+                            raise RuntimeError(
+                                f"MK37/S2 quorum failed: {_result.get('reason')} "
+                                f"tier={_result.get('effective_tier')}"
                             )
                     except ImportError:
                         mtp.copy_file_to_device(

@@ -5636,3 +5636,8 @@ FINDINGS (not fixed):
 - Task 46 DONE + committed (wrong-track gate; see task_plan.md). Task 47
   (complete tags on every download) PLANNED after the user asked that every
   download be tagged correctly; building next in the sandbox.
+
+### cont.80 (2026-10-17)
+Reviewed the Link Sync GUI log (Tems: For Broken Ears, Born in the Wild). Root causes in findings.md.
+Born in the Wild run (PID 45908) had already exited when asked to stop it. Built Task 48 (#1 title keys,
+#3 album quorum counting, #4 GUI viewer close) in the sandbox; 52/52 targeted tests pass. Full suite not yet run.

@@ -2129,6 +2129,17 @@ class App(tk.Tk):
         cmd_str = "python cli_runner.py " + " ".join(mode_args)
         st.insert(tk.END, f"$ {cmd_str}\n\n")
 
+        def _to_win(text, done=False):
+            # The user may close this viewer mid-run; keep draining the child
+            # (into the main log) or it blocks forever on a full stdout pipe.
+            try:
+                st.insert(tk.END, text)
+                st.see(tk.END)
+                if done:
+                    st.config(state="disabled")
+            except tk.TclError:
+                pass
+
         def _run():
             self._append_log(f"[Tools] Running: {cmd_str}", "INFO")
             try:
@@ -2149,18 +2160,15 @@ class App(tk.Tk):
                 )
                 for line in proc.stdout:
                     line = line.rstrip("\n")
-                    st.insert(tk.END, line + "\n")
-                    st.see(tk.END)
+                    _to_win(line + "\n")
                     self._append_log(f"[{title}] {line}", "INFO")
                 proc.wait()
                 done_msg = f"[{title}] Finished (exit code {proc.returncode})"
                 self._append_log(done_msg, "SUCCESS" if proc.returncode == 0 else "ERROR")
-                st.insert(tk.END, f"\n{done_msg}\n")
-                st.see(tk.END)
-                st.config(state="disabled")
+                _to_win(f"\n{done_msg}\n", done=True)
             except Exception as e:
                 self._append_log(f"[{title}] Failed to launch: {e}", "ERROR")
-                st.insert(tk.END, f"\nFailed to launch: {e}\n")
+                _to_win(f"\nFailed to launch: {e}\n")
 
         threading.Thread(target=_run, daemon=True).start()
 
@@ -2312,6 +2320,16 @@ class App(tk.Tk):
                                        font=("Consolas", 8), relief="flat")
         st.pack(expand=True, fill="both", padx=6, pady=6)
 
+        def _to_win(text, done=False):
+            # viewer may be closed mid-run -- keep draining (see _run_cli_mode)
+            try:
+                st.insert(tk.END, text)
+                st.see(tk.END)
+                if done:
+                    st.config(state="disabled")
+            except tk.TclError:
+                pass
+
         def _run():
             env = {**os.environ, "WALKMAN_FAVPLAYLIST_PLAN": "restar_merged.json",
                    "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"}
@@ -2325,15 +2343,15 @@ class App(tk.Tk):
                     env=env, creationflags=_subprocess.CREATE_NO_WINDOW)
                 for line in proc.stdout:
                     line = line.rstrip("\n")
-                    st.insert(tk.END, line + "\n"); st.see(tk.END)
+                    _to_win(line + "\n")
                     self._append_log(f"[Re-star] {line}", "INFO")
                 proc.wait()
                 msg = f"[Re-star] Finished (exit {proc.returncode})"
                 self._append_log(msg, "SUCCESS" if proc.returncode == 0 else "ERROR")
-                st.insert(tk.END, f"\n{msg}\n"); st.config(state="disabled")
+                _to_win(f"\n{msg}\n", done=True)
             except Exception as e:
                 self._append_log(f"[Re-star] Failed: {e}", "ERROR")
-                st.insert(tk.END, f"\nFailed: {e}\n")
+                _to_win(f"\nFailed: {e}\n")
 
         threading.Thread(target=_run, daemon=True).start()
 
