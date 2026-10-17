@@ -5641,3 +5641,8 @@ FINDINGS (not fixed):
 Reviewed the Link Sync GUI log (Tems: For Broken Ears, Born in the Wild). Root causes in findings.md.
 Born in the Wild run (PID 45908) had already exited when asked to stop it. Built Task 48 (#1 title keys,
 #3 album quorum counting, #4 GUI viewer close) in the sandbox; 52/52 targeted tests pass. Full suite not yet run.
+cont.80 later: ported Tasks 47+48 (98b141d; suite = baseline failure set, +19 passes) and the genre
+backfill tool (f797463, 5da90ee, 8077157). Born in the Wild: all 18 on device. Interference verified
+intact. Duplicate deletes (18 Free Mind.mp3, 03 Burning.mp3) BLOCKED by auto-mode classifier -> user.
+Genre dry-run (read-only, 11,182 files): 6,320 unknown, ~6,200 resolvable (album 2462, library 1419,
+device ~913, graph 812, deezer ~424-576, cache 78), ~60-155 unresolved. Write run awaiting user go-ahead.
