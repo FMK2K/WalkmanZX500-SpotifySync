@@ -30,54 +30,6 @@ def _fresh_import(modules):
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# T1-T3: DeepSeek wiring (Council §A1)
-# ═══════════════════════════════════════════════════════════════════════════
-
-class TestDeepSeekWiring(unittest.TestCase):
-    def setUp(self):
-        _fresh_import(["ai_helper"])
-
-    def test_T1_deepseek_in_PROVIDERS_state(self):
-        import ai_helper
-        self.assertIn("deepseek", ai_helper._PROVIDERS,
-                       "Council §A1 mandate: DeepSeek must be in _PROVIDERS")
-        prov = ai_helper._PROVIDERS["deepseek"]
-        # Should follow the Groq pattern: until + lock + auth_fails
-        self.assertIn("until", prov)
-        self.assertIn("lock", prov)
-        self.assertIn("auth_fails", prov)
-
-    def test_T2_deepseek_call_function_exists_with_correct_signature(self):
-        import ai_helper
-        import inspect
-        self.assertTrue(hasattr(ai_helper, "_deepseek_call"))
-        sig = inspect.signature(ai_helper._deepseek_call)
-        params = list(sig.parameters.keys())
-        # Must accept prompt, max_tokens, temperature (matches GPT-4o/Claude pattern)
-        self.assertIn("prompt", params)
-        self.assertIn("max_tokens", params)
-        self.assertIn("temperature", params)
-
-    def test_T3_call_ai_invokes_deepseek_in_waterfall(self):
-        """The call_ai entry point must invoke _deepseek_call as part of the
-        provider waterfall — Council ordered it between Groq exhaustion and
-        the existing GPT-4o/Claude phases."""
-        import ai_helper
-        import inspect
-        src = inspect.getsource(ai_helper.call_ai)
-        self.assertIn("_deepseek_call", src,
-                       "call_ai must invoke _deepseek_call (Council §A1)")
-        # Verify ordering: DeepSeek between groq_llama8b and GPT-4o
-        groq8b_pos    = src.find("groq_llama8b")
-        deepseek_pos  = src.find("_deepseek_call")
-        gpt4o_pos     = src.find("_gpt4o_call")
-        self.assertGreater(deepseek_pos, groq8b_pos,
-                             "DeepSeek must come AFTER Groq exhaustion")
-        self.assertLess(deepseek_pos, gpt4o_pos,
-                          "DeepSeek must come BEFORE GPT-4o (cheaper first)")
-
-
-# ═══════════════════════════════════════════════════════════════════════════
 # T4-T7: GENRE_GRAPH_ENABLED config flag (Council §A5)
 # ═══════════════════════════════════════════════════════════════════════════
 

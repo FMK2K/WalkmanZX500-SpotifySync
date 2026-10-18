@@ -330,9 +330,6 @@ DISCOGS_TOKEN  = os.environ.get("DISCOGS_TOKEN",  "")
 # Google Gemini API key – used by genre fallback and transfer timeout advisor
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 
-# Anthropic API key – kept for backward compatibility (not used if GEMINI exists)
-ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
-
 # ---------------------------------------------------------------------------
 # AI inference — Groq fallback providers
 # ---------------------------------------------------------------------------
@@ -346,7 +343,6 @@ ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
 # Get your key at: https://console.groq.com/keys
 GROQ_API_KEY     = os.environ.get("GROQ_API_KEY",     "")
 NEW_GROQ_API_KEY = os.environ.get("NEW_GROQ_API_KEY", "")
-DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY", "")
 
 # ---------------------------------------------------------------------------
 # MusicFetch — music links & metadata API  (optional, recommended)

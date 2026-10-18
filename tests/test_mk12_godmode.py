@@ -193,35 +193,6 @@ class TestClaudeContextIntegration(unittest.TestCase):
         self.ai_code     = pathlib.Path("ai_helper.py").read_text(encoding="utf-8")
         self.genre_code  = pathlib.Path("genre_client.py").read_text(encoding="utf-8")
 
-    def test_claude_call_has_context_param(self):
-        idx = self.ai_code.find("def _claude_sonnet_call(")
-        section = self.ai_code[idx:idx + 300]
-        self.assertIn("context_block", section,
-            "_claude_sonnet_call must accept context_block parameter")
-
-    def test_claude_uses_system_message(self):
-        idx = self.ai_code.find("def _claude_sonnet_call(")
-        section = self.ai_code[idx:idx + 3000]
-        self.assertIn('"system":', section,
-            "Claude call must use system message for genre expert role")
-        self.assertIn("_SYSTEM", section)
-
-    def test_claude_system_has_anti_hiphop(self):
-        idx = self.ai_code.find("_SYSTEM = (")
-        section = self.ai_code[idx:idx + 1500]
-        self.assertIn("NEVER default to Hip-Hop", section,
-            "Claude system message must have anti-Hip-Hop rule")
-
-    def test_claude_context_used_as_user_message(self):
-        """Context block replaces the bare prompt as user message."""
-        idx = self.ai_code.find("def _claude_sonnet_call(")
-        section = self.ai_code[idx:idx + 3500]  # user_content is ~2400 chars in
-        # Context block assigned to user_content when available
-        self.assertIn("user_content", section,
-            "Claude must use user_content variable")
-        self.assertIn("context_block", section,
-            "Claude must use context_block")
-
     def test_gpt4o_has_context_param(self):
         idx = self.ai_code.find("def _gpt4o_call(")
         section = self.ai_code[idx:idx + 300]

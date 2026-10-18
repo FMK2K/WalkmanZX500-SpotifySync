@@ -8,9 +8,7 @@ Provider waterfall
 3. Groq key 1: llama-3.1-8b-instant     (free tier, last resort)
 4. Groq key 2: llama-3.3-70b / llama-3.1-8b  (NEW_GROQ_API_KEY, independent backoff)
 5. Gemini direct              (your own key — most accurate)
-6. Claude Sonnet 4.6          (ANTHROPIC_API_KEY)
-7. DeepSeek: deepseek-chat    (DEEPSEEK_API_KEY)
-8. GPT-4o                     (OPENAI_API_KEY)
+6. GPT-4o                     (OPENAI_API_KEY)
 
 Each provider has its OWN independent backoff timer so a Gemini 429
 does not stall the Groq providers and vice-versa.  Groq's free tier
@@ -62,13 +60,6 @@ _PROVIDERS: dict[str, dict] = {
     # Dev: "GPT-4o leads in comprehensive music understanding; Claude Sonnet strong in
     # music theory analysis." Both added as Phase 5 fallback after Groq exhaustion.
     "gpt4o":            {"until": 0.0, "lock": threading.Lock(), "auth_fails": 0},
-    "claude_sonnet":    {"until": 0.0, "lock": threading.Lock(), "auth_fails": 0},
-    # MK39 Phase I-A1 (Council 2026-05-10 emergency directive): wire DeepSeek into
-    # the AI waterfall. The .env contained DEEPSEEK_API_KEY but the codebase did not
-    # use it — Council §2.1 called this "a massive missed opportunity." Inserted
-    # between Groq exhaustion and the existing GPT-4o/Claude-Sonnet phases so it
-    # provides a free-tier-quality fallback BEFORE escalating to paid endpoints.
-    "deepseek":         {"until": 0.0, "lock": threading.Lock(), "auth_fails": 0},
 }
 
 # MK8 Fix (LOG_17_2): session-level circuit breaker for invalid API keys.
@@ -114,15 +105,14 @@ _CALL_DELAY = 0.4
 def _check_keys() -> None:
     """
     Warn at import time if no AI keys are present.
-    Claude (Anthropic) is the primary provider; Gemini/Groq are fallbacks.
+    Groq is the primary provider; Gemini is the fallback.
     """
-    anthropic = getattr(config, "ANTHROPIC_API_KEY", "") or os.environ.get("ANTHROPIC_API_KEY", "")
     gemini    = getattr(config, "GEMINI_API_KEY",    "") or os.environ.get("GEMINI_API_KEY",    "")
     groq      = getattr(config, "GROQ_API_KEY",      "") or os.environ.get("GROQ_API_KEY",      "")
 
-    if not anthropic and not gemini and not groq:
+    if not gemini and not groq:
         log.error(
-            "[AI] CRITICAL: No AI keys set (ANTHROPIC_API_KEY / GEMINI_API_KEY / GROQ_API_KEY). "
+            "[AI] CRITICAL: No AI keys set (GEMINI_API_KEY / GROQ_API_KEY). "
             "All AI inference will fail."
         )
         return
@@ -496,107 +486,6 @@ def _gpt4o_call(prompt: str, max_tokens: int, temperature: float, context_block:
     return None
 
 
-# ---------------------------------------------------------------------------
-# MK11 ISSUE-E: Claude Sonnet provider (Anthropic API)
-# ---------------------------------------------------------------------------
-_ANTHROPIC_ENDPOINT = "https://api.anthropic.com/v1/messages"
-
-
-def _claude_sonnet_call(
-    prompt: str,
-    max_tokens: int,
-    temperature: float,
-    context_block: str = "",
-) -> dict | None:
-    """
-    Anthropic Claude Sonnet — strong music theory knowledge per dev research.
-    Requires ANTHROPIC_API_KEY in .env.  Pay-per-token; Phase 5 fallback only.
-
-    MK12: Accepts an optional context_block — a structured evidence summary
-    built by context_builder.build_context() that gives Claude all available
-    library data (genre cache, streaming scores, collaborator genres, genre
-    graph inference, device file format) BEFORE asking for classification.
-
-    Architecture:
-      system message: genre expert role + anti-default rules
-      user  message:  context_block (evidence) + classification request
-
-    The system/user split allows Claude to reason over the evidence separately
-    from the classification instructions, producing more consistent results.
-    """
-    api_key = getattr(config, "ANTHROPIC_API_KEY", os.environ.get("ANTHROPIC_API_KEY", ""))
-    if not api_key:
-        return None
-    if _is_backed_off("claude_sonnet"):
-        return None
-
-    _SYSTEM = (
-        "You are a world-class music librarian and genre classification expert. "
-        "You have encyclopedic knowledge of global music genres including African "
-        "subgenres (Afrobeats, Amapiano, Bongo Flava, Genge, Highlife, Soukous, "
-        "Kizomba, Kompa), diaspora music, internet microgenres (Jersey Club, Phonk, "
-        "Vaporwave, Lo-Fi Hip-Hop, Chopped and Screwed), and niche electronic scenes. "
-        "\n\nCRITICAL RULES:\n"
-        "1. NEVER default to Hip-Hop for uncertain tracks. If unsure, return empty string.\n"
-        "2. HBCU Marching Bands (Jackson State, Grambling, Bethune) → always Marching Band.\n"
-        "3. Arabic/North African artists → Arabic Music, Rai, Gnawa, or World Music.\n"
-        "4. Use ALL provided library evidence — collaborator genres, graph inference, "
-        "device format — before deciding.\n"
-        "5. Return ONLY valid JSON: {\"genre\": \"string\"} — empty string if not confident."
-    )
-
-    # Build the user message: evidence block + classification request
-    if context_block:
-        user_content = context_block
-    else:
-        user_content = prompt   # bare prompt when no context available
-
-    try:
-        payload = {
-            "model":      "claude-sonnet-4-6",
-            "max_tokens": max_tokens,
-            "system":     _SYSTEM,
-            "messages":   [{"role": "user", "content": user_content}],
-        }
-        req = urllib.request.Request(
-            _ANTHROPIC_ENDPOINT,
-            data=json.dumps(payload).encode(),
-            headers={
-                "Content-Type":      "application/json",
-                "x-api-key":         api_key,
-                "anthropic-version": "2023-06-01",
-                "User-Agent":        "WalkmanSync/12.0",
-            },
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=25) as resp:
-            data    = json.loads(resp.read())
-            content = data["content"][0]["text"]
-            # Extract JSON from text (Claude doesn't have strict json_mode)
-            m = re.search(r"\{[^}]+\}", content)
-            if m:
-                return json.loads(m.group())
-            return json.loads(content)
-    except urllib.error.HTTPError as e:
-        body = ""
-        try:
-            body = e.read().decode(errors="ignore")[:200]
-        except Exception:
-            pass
-        if e.code == 429:
-            log.warning(f"  [AI/claude_sonnet] 429 rate-limit — backing off 30s")
-            _set_backoff("claude_sonnet", 30.0)
-        elif e.code in (401, 403):
-            log.warning(f"  [AI/claude_sonnet] HTTP {e.code} auth error: {body}")
-            _set_backoff("claude_sonnet", 60.0)
-            _record_auth_fail("claude_sonnet")
-        else:
-            log.debug(f"  [AI/claude_sonnet] HTTP {e.code}: {body}")
-    except Exception as e:
-        log.warning(f"  [AI/claude_sonnet] call failed: {type(e).__name__}: {e}")
-    return None
-
-
 # ==========================================================================
 # MK18 #14 — AI output schema validation + semantic constraints
 # ==========================================================================
@@ -745,92 +634,6 @@ def validate_ai_genre_result(result: dict | None) -> dict | None:
     return validated
 
 
-# ---------------------------------------------------------------------------
-# MK39 Phase I-A1 (Council 2026-05-10 §2.1) — DeepSeek provider
-# Council: "The .env file contains ANTHROPIC_API_KEY and DEEPSEEK_API_KEY,
-# but the current codebase does not use them ... a massive missed opportunity."
-# Anthropic was already partially wired via _claude_sonnet_call (Phase 6);
-# this adds the missing DeepSeek path. Inserted in the waterfall between
-# Groq exhaustion and the existing GPT-4o/Claude-Sonnet phases.
-# ---------------------------------------------------------------------------
-
-_DEEPSEEK_ENDPOINT = "https://api.deepseek.com/v1/chat/completions"
-
-
-def _deepseek_call(prompt: str, max_tokens: int, temperature: float,
-                    context_block: str = "") -> dict | None:
-    """DeepSeek via DEEPSEEK_API_KEY in .env. Pay-per-token but cheap;
-    used when Gemini is circuit-broken and all Groq models have failed.
-    Follows the same backoff/auth-failure pattern as the other providers
-    so a 401/403 can session-disable it."""
-    api_key = getattr(config, "DEEPSEEK_API_KEY",
-                       os.environ.get("DEEPSEEK_API_KEY", ""))
-    if not api_key:
-        return None
-    if _is_backed_off("deepseek"):
-        return None
-
-    _SYSTEM = (
-        "You are a music genre classification expert. Return ONLY valid JSON "
-        "of shape {\"genre\": \"<canonical-tag>\"} or {\"genre\": \"\"} if "
-        "you are not confident. Never default to Hip-Hop for uncertain tracks; "
-        "blank is preferred to a wrong guess."
-    )
-    user_content = context_block if context_block else prompt
-    try:
-        payload = {
-            "model":       "deepseek-chat",
-            "messages":    [
-                {"role": "system", "content": _SYSTEM},
-                {"role": "user",   "content": user_content},
-            ],
-            "max_tokens":  max_tokens,
-            "temperature": temperature,
-            "response_format": {"type": "json_object"},
-        }
-        req = urllib.request.Request(
-            _DEEPSEEK_ENDPOINT,
-            data=json.dumps(payload).encode(),
-            headers={
-                "Content-Type":  "application/json",
-                "Authorization": f"Bearer {api_key}",
-                "User-Agent":    "WalkmanSync/12.0",
-            },
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=25) as resp:
-            data = json.loads(resp.read())
-            content = data["choices"][0]["message"]["content"]
-            # Reset auth-failure counter on success
-            with _PROVIDERS["deepseek"]["lock"]:
-                _PROVIDERS["deepseek"]["auth_fails"] = 0
-            try:
-                return json.loads(content)
-            except json.JSONDecodeError:
-                # Try to salvage JSON if model wrapped it in prose
-                m = re.search(r"\{[^}]+\}", content)
-                if m:
-                    try: return json.loads(m.group(0))
-                    except json.JSONDecodeError: pass
-                return None
-    except urllib.error.HTTPError as e:
-        if e.code == 429:
-            _set_backoff("deepseek", 60.0)
-            log.warning(f"  [AI/deepseek] 429 rate-limited; backoff 60s")
-        elif e.code in (401, 403):
-            _record_auth_fail("deepseek")
-            log.warning(f"  [AI/deepseek] auth failure (HTTP {e.code})")
-            _set_backoff("deepseek", 60.0)
-        else:
-            log.debug(f"  [AI/deepseek] HTTP {e.code}: {e.reason}")
-            _set_backoff("deepseek", 30.0)
-        return None
-    except Exception as e:
-        log.debug(f"  [AI/deepseek] call failed: {type(e).__name__}: {e}")
-        _set_backoff("deepseek", 30.0)
-        return None
-
-
 def call_ai(prompt: str, max_tokens: int = 256, temperature: float = 0.2, context_block: str = "") -> dict | None:
     """
     Send a prompt through the provider waterfall, return parsed JSON dict.
@@ -840,9 +643,7 @@ def call_ai(prompt: str, max_tokens: int = 256, temperature: float = 0.2, contex
       2. Groq: mixtral-8x7b-32768            (free, reliable JSON mode)
       3. Groq: llama-3.1-8b-instant          (free, last resort)
       4. Gemini direct                       (your own key)
-      5. Claude Sonnet 4.6                   (paid, anti-default system prompt)
-      6. DeepSeek: deepseek-chat             (cheap pay-per-token)
-      7. GPT-4o (with context block)         (paid, music-knowledge-rich)
+      5. GPT-4o (with context block)         (paid, music-knowledge-rich)
     """
     # MK39 Phase I-C (Council 2026-05-10 §3-C): if Gemini is circuit-broken
     # AND Groq has failed > GROQ_FAILURE_THRESHOLD times this session, the
@@ -895,21 +696,6 @@ def call_ai(prompt: str, max_tokens: int = 256, temperature: float = 0.2, contex
             result = _gemini_direct(prompt, max_tokens, temperature)
             if result is not None:
                 return result
-
-    # Phase 3 — Claude Sonnet 4.6
-    with _CALL_LOCK:
-        time.sleep(_CALL_DELAY)
-    result = _claude_sonnet_call(prompt, max_tokens, temperature,
-                                 context_block=context_block)
-    if result is not None:
-        return result
-
-    with _CALL_LOCK:
-        time.sleep(_CALL_DELAY)
-    result = _deepseek_call(prompt, max_tokens, temperature,
-                              context_block=context_block)
-    if result is not None:
-        return result
 
     with _CALL_LOCK:
         time.sleep(_CALL_DELAY)

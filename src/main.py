@@ -1336,7 +1336,7 @@ class App(tk.Tk):
         _tool_btn("Edit API keys...",
                   self._edit_api_keys,
                   FG_BLUE,
-                  desc="Update GROQ / Gemini / Anthropic / DeepSeek keys in .env without restarting")
+                  desc="Update GROQ / Gemini keys in .env without restarting")
 
         _tool_btn("Edit audit settings...",
                   self._edit_audit_settings,
@@ -3047,8 +3047,6 @@ class App(tk.Tk):
         _fields = [
             ("GROQ_API_KEY",      "Groq API Key"),
             ("GEMINI_API_KEY",    "Gemini API Key"),
-            ("ANTHROPIC_API_KEY", "Anthropic API Key"),
-            ("DEEPSEEK_API_KEY",  "DeepSeek API Key"),
         ]
         _vars: dict[str, tk.StringVar] = {}
         for env_key, label in _fields:

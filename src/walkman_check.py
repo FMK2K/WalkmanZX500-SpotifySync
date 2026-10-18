@@ -51,15 +51,13 @@ DEFAULT_TREE = Path.home() / "Desktop" / "walkman_tree.txt"
 # AI audit cache — avoids re-querying the same album on repeated runs
 AI_CACHE_FILE = Path.home() / "Desktop" / "walkman_ai_cache.json"
 
-# Gemini / DeepSeek keys — loaded from config.py if available, else env
+# Gemini key — loaded from config.py if available, else env
 def _load_api_keys():
-    keys = {"gemini": os.environ.get("GEMINI_API_KEY", ""),
-            "deepseek": os.environ.get("DEEPSEEK_API_KEY", "")}
+    keys = {"gemini": os.environ.get("GEMINI_API_KEY", "")}
     try:
         sys.path.insert(0, str(Path(__file__).parent))
         import config as _cfg
         keys["gemini"]   = getattr(_cfg, "GEMINI_API_KEY",   keys["gemini"])
-        keys["deepseek"] = getattr(_cfg, "DEEPSEEK_API_KEY", keys["deepseek"])
     except Exception:
         pass
     return keys
@@ -149,7 +147,7 @@ def parse_tree(tree_path: Path) -> list[dict]:
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _call_ai(prompt: str, timeout: float = 12.0) -> dict | None:
-    """Send prompt to Gemini (primary) or DeepSeek (fallback). Returns parsed JSON or None."""
+    """Send prompt to Gemini. Returns parsed JSON or None."""
     with _AI_LOCK:
         time.sleep(_AI_DELAY)
 
@@ -181,33 +179,6 @@ def _call_ai(prompt: str, timeout: float = 12.0) -> dict | None:
                 text  = re.sub(r"\s*```$",     "", text)
                 return json.loads(text)
         except Exception as e:
-            pass   # fall through to DeepSeek
-
-    # 2. DeepSeek
-    dk = API_KEYS.get("deepseek", "")
-    if dk:
-        try:
-            url = "https://api.deepseek.com/v1/chat/completions"
-            payload = json.dumps({
-                "model": "deepseek-chat",
-                "max_tokens": 1024,
-                "temperature": 0.1,
-                "messages": [{"role": "user", "content": prompt}],
-                "response_format": {"type": "json_object"},
-            }).encode()
-            req = urllib.request.Request(
-                url, data=payload,
-                headers={"Content-Type": "application/json",
-                         "Authorization": f"Bearer {dk}"},
-                method="POST"
-            )
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                data    = json.loads(resp.read())
-                content = data["choices"][0]["message"]["content"]
-                content = re.sub(r"^```json\s*", "", content.strip())
-                content = re.sub(r"\s*```$",     "", content)
-                return json.loads(content)
-        except Exception:
             pass
 
     return None
@@ -399,8 +370,8 @@ def run_deep_check(r: dict, workers: int = 4,
     Run the AI album audit on all canonical albums.
     Returns list of audit results sorted by severity.
     """
-    if not (API_KEYS.get("gemini") or API_KEYS.get("deepseek")):
-        print(c(RED, "  ERROR: No AI API key found. Set GEMINI_API_KEY or DEEPSEEK_API_KEY"))
+    if not API_KEYS.get("gemini"):
+        print(c(RED, "  ERROR: No AI API key found. Set GEMINI_API_KEY"))
         print("  In .env or as environment variables, or in config.py")
         return []
 

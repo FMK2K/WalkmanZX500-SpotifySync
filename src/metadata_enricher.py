@@ -33,7 +33,7 @@ Approach
 
   Phase 2  (AI batch, ~1 API call per 40 albums):
     - For entries that are still Unknown/empty/broad after Phase 1, group by
-      artist+album and send batches of up to 40 albums to Claude claude-sonnet-4-6
+      artist+album and send batches of up to 40 albums to Gemini
     - Each batch returns a JSON mapping {artist||album: {genre, year}} for every
       album in the batch
     - Results written back to .genre_cache.json and used immediately by the next
@@ -93,8 +93,7 @@ _cfg = _get_config()
 GENRE_CACHE_FILE   = getattr(_cfg, "GENRE_CACHE_FILE",
                               pathlib.Path(".genre_cache.json"))
 SPOTIFY_META_FILE  = pathlib.Path(getattr(_cfg, "BASE_DIR", pathlib.Path("."))) / "_spotify_metadata_cache.json"
-CLAUDE_MODEL       = "claude-sonnet-4-20250514"
-BATCH_SIZE         = 40     # albums per Claude API call
+BATCH_SIZE         = 15     # albums per AI call (ai_helper's Gemini call times out at 15s)
 AI_TIMEOUT_S       = 30     # seconds per batch request
 MAX_RETRIES        = 2
 
@@ -603,68 +602,11 @@ def _build_ai_prompt(albums: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def _call_claude(prompt: str, timeout_s: int = AI_TIMEOUT_S) -> Optional[dict]:
-    """
-    Call Claude claude-sonnet-4-6 via the Anthropic API.
-    Returns parsed JSON dict or None on failure.
-    """
-    try:
-        import urllib.request as _ur
-        import urllib.error as _ue
-    except ImportError:
-        return None
-
-    # Try to get API key from environment / config
-    api_key = (
-        (getattr(_cfg, "ANTHROPIC_API_KEY", None) or "")
-        or __import__("os").environ.get("ANTHROPIC_API_KEY", "")
-    )
-
-    payload = json.dumps({
-        "model":      CLAUDE_MODEL,
-        "max_tokens": 2048,
-        "messages":   [{"role": "user", "content": prompt}],
-        "system": (
-            "You are a precise music metadata expert. Return only valid JSON with no "
-            "additional text, markdown formatting, or code fences."
-        ),
-    }).encode("utf-8")
-
-    headers = {
-        "Content-Type":      "application/json",
-        "x-api-key":         api_key,
-        "anthropic-version": "2023-06-01",
-    }
-
-    req = _ur.Request(
-        "https://api.anthropic.com/v1/messages",
-        data=payload, headers=headers, method="POST",
-    )
-
-    for attempt in range(MAX_RETRIES + 1):
-        try:
-            with _ur.urlopen(req, timeout=timeout_s) as resp:
-                body = json.loads(resp.read().decode("utf-8"))
-                text = body["content"][0]["text"].strip()
-                # Strip markdown fences if present
-                text = re.sub(r"^```json\s*|\s*```$", "", text, flags=re.MULTILINE).strip()
-                return json.loads(text)
-        except _ue.HTTPError as e:
-            if e.code == 429:
-                wait = 5 * (2 ** attempt)
-                log.warning(f"[Enricher/AI] Rate limited — waiting {wait}s")
-                time.sleep(wait)
-            else:
-                log.warning(f"[Enricher/AI] HTTP {e.code}: {e.reason}")
-                break
-        except json.JSONDecodeError as e:
-            log.warning(f"[Enricher/AI] JSON parse error: {e}")
-            break
-        except Exception as e:
-            log.warning(f"[Enricher/AI] Request failed: {e}")
-            break
-
-    return None
+def _call_ai(prompt: str) -> Optional[dict]:
+    """2026-10-18: was Anthropic (account dropped); Gemini via ai_helper now."""
+    import ai_helper
+    return ai_helper._gemini_direct(
+        "You are a precise music metadata expert. Return only valid JSON.\n\n" + prompt, 4096, 0.2)
 
 
 def run_phase2(
@@ -677,7 +619,7 @@ def run_phase2(
     AI batch enrichment for albums that are still Unknown/empty/broad after Phase 1.
 
     Groups cache entries by artist+album, builds batches of BATCH_SIZE albums,
-    sends each batch to Claude, and writes results back to the cache.
+    sends each batch to Gemini, and writes results back to the cache.
     """
     stats = {"albums_processed": 0, "genres_filled": 0, "years_filled": 0,
              "batches_sent": 0, "batches_failed": 0}
@@ -775,7 +717,7 @@ def run_phase2(
             f"{len(batch)} albums ..."
         )
 
-        response = _call_claude(prompt)
+        response = _call_ai(prompt)
         stats["batches_sent"] += 1
 
         if not response or "results" not in response:

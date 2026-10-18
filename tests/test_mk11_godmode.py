@@ -215,17 +215,9 @@ class TestNewAIProviders(unittest.TestCase):
         self.assertIn("def _gpt4o_call(", self.ai_code,
             "_gpt4o_call() must be defined in ai_helper.py")
 
-    def test_claude_provider_defined(self):
-        self.assertIn("def _claude_sonnet_call(", self.ai_code,
-            "_claude_sonnet_call() must be defined in ai_helper.py")
-
     def test_gpt4o_in_providers_dict(self):
         self.assertIn('"gpt4o"', self.ai_code,
             "gpt4o must be in _PROVIDERS dict")
-
-    def test_claude_in_providers_dict(self):
-        self.assertIn('"claude_sonnet"', self.ai_code,
-            "claude_sonnet must be in _PROVIDERS dict")
 
     def test_gpt4o_in_waterfall_call(self):
         """GPT-4o must be called in the call_ai() waterfall."""
@@ -234,19 +226,9 @@ class TestNewAIProviders(unittest.TestCase):
         self.assertIn("_gpt4o_call(", section,
             "call_ai() must call _gpt4o_call() in its waterfall")
 
-    def test_claude_in_waterfall_call(self):
-        idx = self.ai_code.find("def call_ai(")
-        section = self.ai_code[idx:idx + 3000]
-        self.assertIn("_claude_sonnet_call(", section,
-            "call_ai() must call _claude_sonnet_call() in its waterfall")
-
     def test_openai_endpoint_defined(self):
         self.assertIn("_OPENAI_ENDPOINT", self.ai_code)
         self.assertIn("api.openai.com", self.ai_code)
-
-    def test_anthropic_endpoint_defined(self):
-        self.assertIn("_ANTHROPIC_ENDPOINT", self.ai_code)
-        self.assertIn("api.anthropic.com", self.ai_code)
 
     def test_user_agent_in_gpt4o(self):
         idx = self.ai_code.find("def _gpt4o_call(")

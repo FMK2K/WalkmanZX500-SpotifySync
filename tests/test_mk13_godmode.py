@@ -67,13 +67,6 @@ class TestGroqFixes(unittest.TestCase):
         self.assertIn('"type": "json_object"', section,
             "Groq must still use response_format json_object mode")
 
-    def test_claude_still_gets_context_block(self):
-        """_claude_sonnet_call must still accept context_block param."""
-        idx = self.code.find("def _claude_sonnet_call(")
-        section = self.code[idx:idx + 300]
-        self.assertIn("context_block", section,
-            "Claude must still receive context_block (not Groq)")
-
     def test_gpt4o_still_gets_context_block(self):
         """_gpt4o_call must still accept context_block param."""
         idx = self.code.find("def _gpt4o_call(")
