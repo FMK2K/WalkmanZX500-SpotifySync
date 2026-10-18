@@ -72,7 +72,9 @@ _MATCH_MIN = 0.86      # fuzzy title score to accept a canonical-track match
 _fz = _dl._fuzzy_norm_title
 # 2026-10-17: _fz drops " - Instrumental", so an instrumental matched (and was
 # hard-deleted as a dup of) the vocal track. A version marker must agree.
-_VERSION = re.compile(r"\b(instrumental|acapella|a cappella|remix|live|demo)\b", re.I)
+_VERSION = re.compile(r"\b(instrumental|acapella|a cappella|remix|mix|live|demo)\b", re.I)
+# 2026-10-18: names are cut at 60 chars, often mid "(feat. A, B and C" — no ")"
+_UNCLOSED = re.compile(r"\s*[\(\[][^\)\]]*$")
 ROOT = Path(__file__).resolve().parent.parent / "state"   # <repo>/state (src/ reorg)
 TAGFIX_STATE = ROOT / "album_normalize_tagfix_state.json"
 
@@ -115,7 +117,7 @@ def _best_canon(ftitle: str, fnum: str, canon: list):
     """canon = [(track_number:int, title:str, fnorm:str)]. Return the best
     (track_number, title) match or (None, None). File's own number breaks ties."""
     a = _fz(ftitle)
-    if not a or len(a) < 2:
+    if not a:
         return None, None
     try:
         fnum_i = int(fnum)
@@ -126,13 +128,56 @@ def _best_canon(ftitle: str, fnum: str, canon: list):
     for tnum, title, fnorm in canon:
         if {m.lower() for m in _VERSION.findall(title)} != fver:
             continue
+        if len(a) < 2 and a != fnorm:  # one-letter titles (Kendrick's "i", "u"): exact only
+            continue
         s = 1.0 if a == fnorm else difflib.SequenceMatcher(None, a, fnorm).ratio()
         key = (s, int(tnum) == fnum_i)
         if key > (best[0], best[1]):
             best = (s, key[1], (tnum, title))
     if best[0] >= _MATCH_MIN:
         return best[2]
-    return None, None
+    # fallback, exact only: truncated "(feat. ..." tail, " - Bonus"/" - Intro"/
+    # " - Remastered ..." subtitle, and "AtandT" vs "AT&T" spacing
+    b = _fz2(ftitle)
+    hits = {(t, ti) for t, ti, _f in canon
+            if b and _fz2(ti) == b and {m.lower() for m in _VERSION.findall(ti)} == fver}
+    if len(hits) == 1:
+        return hits.pop()
+    return next(((t, ti) for t, ti in hits if int(t) == fnum_i), (None, None))
+
+
+def _album_hit(want: str, title: str) -> bool:
+    """Folder album (normalized) vs a Deezer title: exact, Deezer adds a
+    subtitle ('Public Displays Of Affection: The Album', 'Becoming (Music
+    from...)') but not a sequel ('JACKBOYS 2'), or the folder name was cut
+    at 60 chars."""
+    t = wd._norm(dm._base_album(title))
+    if want in (t, wd._norm(re.split(r"\s*[:(\[]", title)[0])):
+        return True
+    return len(want) >= 40 and t.startswith(want)
+
+
+def _canon_tracklist(artist: str, base: str) -> list:
+    """2026-10-18: the artist page alone missed Malibu, CARE FOR ME, Telefone
+    (incomplete page) and all of Dave/Korn (a same-named stub artist won) —
+    fall back to Deezer's album search, which finds them."""
+    want = wd._norm(base)
+    capd = [x for x in ac.fetch_artist_albums(artist, include_types=("album", "ep", "single", "compile"))
+            if _album_hit(want, x["name"])]
+    if not capd:
+        import requests
+        r = requests.get(f"{ac._DEEZER_API}/search/album", timeout=15,
+                         params={"q": f'artist:"{artist}" album:"{base}"', "limit": 10})
+        capd = [{"id": x["id"], "album_type": x.get("record_type"), "total_tracks": x.get("nb_tracks")}
+                for x in r.json().get("data", []) or []
+                if _album_hit(want, x.get("title", ""))
+                and wd._norm((x.get("artist") or {}).get("name", "")) in (wd._norm(artist), "various artists")]
+    capd.sort(key=lambda x: (x.get("album_type") in ("album", "ep"), x.get("total_tracks") or 0), reverse=True)
+    return ac.fetch_album_tracklist(capd[0]["id"]) if capd else []
+
+
+def _fz2(t: str) -> str:
+    return _fz(_UNCLOSED.sub("", t).split(" - ")[0]).replace(" ", "")
 
 
 def _norm_artist_album(parsed):
@@ -253,12 +298,7 @@ def main() -> int:
         if ck not in tl_cache:
             tl = []
             try:
-                albums = ac.fetch_artist_albums(artist, include_types=("album", "ep"))
-                capd = [x for x in albums
-                        if wd._norm(dm._base_album(x["name"])) == wd._norm(base)]
-                capd.sort(key=lambda x: -(x.get("total_tracks") or 0))
-                if capd:
-                    tl = ac.fetch_album_tracklist(capd[0]["id"])
+                tl = _canon_tracklist(artist, base)
             except Exception as e:
                 print(f"   ! [{artist} - {base}] tracklist fetch failed: {e}")
             tl_cache[ck] = [(t["track_number"], t["title"], _fz(t["title"])) for t in tl]
