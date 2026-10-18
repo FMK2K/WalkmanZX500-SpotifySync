@@ -5736,3 +5736,23 @@ Sandbox dry-run on device (post-execute library): split groups 140 (was 357), 11
 10.5MB vs 3.8MB, IGOR 04 615K vs 264K -- both tiny/broken), 30 plain moves, 0 left for dedup;
 53 same-size md5-differs pairs still left alone. 10/10 desplinter tests. Applied by the next audit's
 desplinter stage (no separate --execute run).
+
+### cont.81 -- 10.17 GUI audit #2 review + step 1 fixes (2026-10-17)
+Audit: 3 passes, all stages exit 0, actionable 421 -> 134 -> 119. Router fix confirmed (0 DEGRADED).
+desplinter 357 -> 143 -> 94 -> 92 (stuck). Findings + fixes (sandbox-first, then repo):
+- cohort_classifier read walkman_snapshot.json from src/ since the 09-08 reorg -> every cohort 0 ->
+  LibraryAuditor (genre/cover/tag/folder audit) has NOT run in audit mode for ~6 weeks. Fix (state/)
+  kept SANDBOX-ONLY pending the step-2 dry-run (enabling it = re-enabling the auditor; with the 09-04
+  snapshot: high=6462 -> one Rev 3 audit pass).
+- snapshot_cross_check (all paths) + genre_client (genre_overrides.json) also read src/ -> state/.
+- mk15_file_coherence + mk34_observer were archived in the reorg but are "mandatory" for
+  mk37_wiring.audit_dependency_graph -> DEPENDENCY_GRAPH_DEGRADED every run. Restored to src/
+  (nothing else imports them; PRODUCTION_HARDENED_MODE=False). Fixes 7 MK34/35/37 CTO tests.
+- desplinter: 28 leftover collisions were case-only ("Solo Steppin"/"SOLO STEPPIN"; storage is
+  case-insensitive) -> unknown size. dinfo now keyed by lowercased path.
+- normalize HARD-deleted 2 instrumentals as dups of the vocal (In My Mind (Deluxe) CD2 08 "Young Girl -
+  Instrumental", Cherry Bomb + Instrumentals CD2 11 "SMUCKERS - Instrumental"): _fz drops the marker.
+  _best_canon now requires the instrumental/acapella/remix/live/demo markers to agree. Re-download TBD.
+- catalog-fill re-fetches the same 9 tracks each pass (e.g. Mac Miller Faces "55" already in
+  Music/Faces/ -> quorum sha256 disagreement on overwrite). Not fixed.
+Regression (10 related files): 0 new fails; 7 repo fails fixed. Step-1 tests 20/20 in repo.

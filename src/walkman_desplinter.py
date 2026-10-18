@@ -195,9 +195,11 @@ def main() -> int:
     print(f"planned moves: {len(moves)}   pinned: {n_pin}   cross-storage skipped: {n_crossstorage}")
     print(f"same-name same-size duplicates: {len(dups)}")
 
-    # device path -> (size, fav/pl protected); follows files as they move
+    # device path (lowercased: storage is case-insensitive, 2026-10-17 audit left
+    # 28 "Solo Steppin"/"SOLO STEPPIN" pairs as unknown-size) -> (size, fav/pl
+    # protected); follows files as they move
     roots = {st: adb._get_storage_path(st) for st in {k[0] for k in _sizes}}
-    dinfo = {roots[st] + "/" + "/".join(list(p) + [fn]): (sz, _human(st, list(p), fn) in protected)
+    dinfo = {(roots[st] + "/" + "/".join(list(p) + [fn])).lower(): (sz, _human(st, list(p), fn) in protected)
              for (st, p, fn), sz in _sizes.items()}
 
     def _md5(path: str) -> str:
@@ -228,7 +230,7 @@ def main() -> int:
         if not ok:
             print(f"  DUP-FAILED {hs}")
         elif keep_src:
-            dinfo[dest] = dinfo.pop(src, (None, False))
+            dinfo[dest.lower()] = dinfo.pop(src.lower(), (None, False))
     print(f"identical duplicates {'resolved' if execute else 'to resolve'}: {n_dup}   "
           f"skipped (md5): {n_dup_skip}")
 
@@ -248,9 +250,9 @@ def main() -> int:
 
     n_coll = 0
     for i, (f, cst, cparts, src, dest, hs, hd) in enumerate(moves, 1):
-        if dest in dinfo or (execute and _exists(dest)):
-            s_src, p_src = dinfo.get(src, (None, False))
-            s_dst, p_dst = dinfo.get(dest, (None, False))
+        if dest.lower() in dinfo or (execute and _exists(dest)):
+            s_src, p_src = dinfo.get(src.lower(), (None, False))
+            s_dst, p_dst = dinfo.get(dest.lower(), (None, False))
             if not s_src or not s_dst or (s_src == s_dst and p_src == p_dst):
                 n_collision += 1
                 print(f"  COLLISION (left in place for dedup): {hs}")
@@ -265,13 +267,13 @@ def main() -> int:
                     print(f"  COLL-FAILED {hs}")
                     continue
             n_coll += 1
-            moved = dinfo.pop(src, (None, False))
+            moved = dinfo.pop(src.lower(), (None, False))
             if keep_src:
-                dinfo[dest] = moved
+                dinfo[dest.lower()] = moved
             continue
         if not execute:
             n_move += 1
-            dinfo[dest] = dinfo.pop(src, (None, False))
+            dinfo[dest.lower()] = dinfo.pop(src.lower(), (None, False))
             continue
         try:
             ok = adb._mv(src, dest)
@@ -280,7 +282,7 @@ def main() -> int:
             continue
         if ok:
             n_move += 1
-            dinfo[dest] = dinfo.pop(src, (None, False))
+            dinfo[dest.lower()] = dinfo.pop(src.lower(), (None, False))
         else:
             print(f"  MV-FAILED {hs}")
         if i % 100 == 0:

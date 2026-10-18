@@ -13,7 +13,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
-PROJECT       = Path(__file__).parent
+PROJECT       = Path(__file__).resolve().parent.parent / "state"   # <repo>/state (src/ reorg)
 SNAPSHOT      = PROJECT / "walkman_snapshot.json"       # MediaStore (fast, used for paths/durations)
 TAG_SNAPSHOT  = PROJECT / "walkman_tag_snapshot.json"   # Actual file tags (accurate, player-level)
 META_CACHE    = PROJECT / ".metadata_cache.json"

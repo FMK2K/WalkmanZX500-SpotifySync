@@ -115,3 +115,12 @@ def test_dry_run_changes_nothing(monkeypatch):
     assert _run(monkeypatch, files, [], md5s, execute=False) == ([], [])
     files = [_f(CANON, FN, 100), _f(SPLIT, FN, 150), _f(CANON, S2, 5)]
     assert _run(monkeypatch, files, [], {}, execute=False) == ([], [])
+
+
+def test_case_only_collision_uses_known_sizes(monkeypatch):
+    # device storage is case-insensitive: "SOLO STEPPIN" lands on "Solo Steppin"
+    lo, up = "Tyler - Goblin - 01 Solo Steppin.flac", "Tyler - Goblin - 01 SOLO STEPPIN.flac"
+    files = [_f(CANON, lo, 100), _f(SPLIT, up, 150), _f(CANON, S2, 5)]
+    trashed, moved = _run(monkeypatch, files, [], {})
+    assert trashed == [(tuple(CANON), up)]
+    assert moved == [(f"/sd/Music/Goblin/{up}", f"/sd/Music/Tyler/Goblin/{up}")]

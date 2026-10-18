@@ -2358,6 +2358,8 @@ def _load_operator_overrides() -> dict[str, str]:
         candidates = [
             "genre_overrides.json",
             _os.path.join(_os.path.dirname(__file__), "genre_overrides.json"),
+            _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))),
+                          "state", "genre_overrides.json"),   # <repo>/state (src/ reorg)
         ]
         loaded: dict[str, str] = {}
         for path in candidates:

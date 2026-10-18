@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import re
 import json
 import os
 import sys
@@ -69,6 +70,9 @@ TRASH = getattr(config, "DEDUP_SOFT_DELETE_FOLDER", ".deleted")
 _TMP = ".__norm_tmp"
 _MATCH_MIN = 0.86      # fuzzy title score to accept a canonical-track match
 _fz = _dl._fuzzy_norm_title
+# 2026-10-17: _fz drops " - Instrumental", so an instrumental matched (and was
+# hard-deleted as a dup of) the vocal track. A version marker must agree.
+_VERSION = re.compile(r"\b(instrumental|acapella|a cappella|remix|live|demo)\b", re.I)
 ROOT = Path(__file__).resolve().parent.parent / "state"   # <repo>/state (src/ reorg)
 TAGFIX_STATE = ROOT / "album_normalize_tagfix_state.json"
 
@@ -118,7 +122,10 @@ def _best_canon(ftitle: str, fnum: str, canon: list):
     except (TypeError, ValueError):
         fnum_i = -1
     best = (0.0, False, None)          # (score, num_matches_file, entry)
+    fver = {m.lower() for m in _VERSION.findall(ftitle)}
     for tnum, title, fnorm in canon:
+        if {m.lower() for m in _VERSION.findall(title)} != fver:
+            continue
         s = 1.0 if a == fnorm else difflib.SequenceMatcher(None, a, fnorm).ratio()
         key = (s, int(tnum) == fnum_i)
         if key > (best[0], best[1]):
