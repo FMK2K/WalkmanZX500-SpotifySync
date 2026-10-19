@@ -113,6 +113,14 @@ def _file_num(filename: str) -> str:
     return m.group(0).strip().rstrip(".-").strip() if m else ""
 
 
+def _unmatched_dup(fn: str, keep: str) -> bool:
+    """Same-title unmatched files are one song only as a format pair or at the
+    same track #; same format at another # is likely two songs sharing a
+    garbage title ('Sade (Remix)' at CD2 14 and 15) -- 2026-10-19."""
+    ext = lambda s: os.path.splitext(s)[1].lower()
+    return ext(fn) != ext(keep) or _file_num(fn) == _file_num(keep)
+
+
 def _best_canon(ftitle: str, fnum: str, canon: list):
     """canon = [(track_number:int, title:str, fnorm:str)]. Return the best
     (track_number, title) match or (None, None). File's own number breaks ties."""
@@ -269,8 +277,14 @@ def main() -> int:
             a, al, title = dm._split_name(f["filename"])
             if a and al and title:
                 parsed.append((f, a, al, title))
-        if len(parsed) < 2 or len(parsed) != len(gfiles):
+        if not parsed or len(parsed) != len(gfiles):
             continue   # unparseable names — leave for reorganize
+        # 2026-10-18: 222 files carry a playlist index as their number
+        # ("Aftertheparty - Resonance - 177 Take Two"), mostly alone in a folder
+        bad_num = any(n.isdigit() and int(n) > 40
+                      for n in (_file_num(f["filename"]) for f, *_ in parsed))
+        if len(parsed) < 2 and not bad_num:
+            continue
 
         artist, album = _norm_artist_album(parsed)
         if args.artist and wd._norm(artist) != wd._norm(args.artist):
@@ -285,7 +299,7 @@ def main() -> int:
         raw_nums = collections.Counter(_file_num(f["filename"]) for f, *_ in parsed)
         raw_nums.pop("", None)
         has_local_signal = (any(c > 1 for c in fuzz_groups.values())
-                            or any(c > 1 for c in raw_nums.values()))
+                            or any(c > 1 for c in raw_nums.values()) or bad_num)
         if not has_local_signal and not args.exhaustive:
             continue
 
@@ -382,7 +396,12 @@ def main() -> int:
                 continue
             ug.sort(key=lambda it: _rank((it[0],)), reverse=True)
             print(f"   ??  keep best of {len(ug)} unmatched '{ug[0][1]}': {ug[0][0]['filename']}")
+            keep = ug[0][0]["filename"]
             for f, t in ug[1:]:
+                if not _unmatched_dup(f["filename"], keep):
+                    n_unmatched += 1
+                    print(f"   ??  same title, different track, left alone: {f['filename']}")
+                    continue
                 if _prot(f):
                     print(f"   PIN  keep unmatched dup (protected): {f['filename']}")
                     continue

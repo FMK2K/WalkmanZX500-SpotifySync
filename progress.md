@@ -5756,3 +5756,31 @@ desplinter 357 -> 143 -> 94 -> 92 (stuck). Findings + fixes (sandbox-first, then
 - catalog-fill re-fetches the same 9 tracks each pass (e.g. Mac Miller Faces "55" already in
   Music/Faces/ -> quorum sha256 disagreement on overwrite). Not fixed.
 Regression (10 related files): 0 new fails; 7 repo fails fixed. Step-1 tests 20/20 in repo.
+
+### cont.81 -- step 2: LibraryAuditor dry-run (sandbox, cohort path fixed) -- DO NOT ENABLE
+Sandbox `audit --force-audit --folder-audit --dry-run` (log: sandbox dryrun_auditor_1017.log): cohorts
+high=6462 -> Rev 3 Audit/tag ran; DEPENDENCY_GRAPH_HEALTHY. FolderAudit walks EVERY folder (not a 50-file
+batch). After 204 folders: 2270 pushes, 820 uploads, 166 old-folder deletes, 210 renames.
+BUG (audit.py ~L4905-4955, _audit_folder step 7/8): `parts` already includes "Music", so
+canonical_parts = [MUSIC_ROOT] + parts -> uploads to Music/Music/... (SZA Ctrl (Deluxe) seen), and the
+step-8 guard `canonical_parts != [MUSIC_ROOT] + parts` is ALWAYS true -> InvokeVerb("delete") on the
+original folder EVERY time, incl. folders it just pushed changed files into (JACKBOYS/JACKBOYS:
+pushes -> then "delete old folder" = same folder). Also renames Ctrl -> Ctrl (Deluxe) (re-splits what
+desplinter/deluxe_merge just merged) and pushes each file twice. Real run = album-wiping data loss.
+cohort_classifier path fix stays SANDBOX-ONLY. Auditor stays dormant until FolderAudit is fixed.
+
+### cont.82 -- 2026-10-19: sandbox dry-run 1018c (enumeration dedupe + .deleted skip + gated renames)
+11351 files (was 24032 double-listed). Folder renames 2807 -> 0; deletes/uploads/moves/InvokeVerb 0. 3h39m.
+STILL UNSAFE to enable the auditor:
+- 651 per-file "Would rename on device" (FLAC, ungated rename-only branch audit.py ~L3684). Names come
+  from looked-up tags: case-folding (BROCKHAMPTON->Brockhampton 100+), playlist-index numbers (04->140,
+  24), wrong renumbers (56), artist swaps (Alchemist->Curren$y, El-P->Run The Jewels). Classified in
+  scratchpad ren_1018c.json.
+- 7205 "Would push" tag rewrites (6313 mp3) -- likely ID3v2.4->v2.3 (config.ID3_VERSION=3) + same
+  looked-up tag diffs; the dry-run line doesn't log the diff, unconfirmed.
+Normalize (bad_num + tracklist fixes): folders 151->400, no_tracklist 81->51, unmatched 125->116,
+REN 13->382, DEL 1->120. Fixed: unmatched same-title dedup deleted distinct songs sharing a garbage
+title (Sade "(Remix)" CD2 14+15, Skaiwater "(Mix)") -> now only a format pair or same track # (_unmatched_dup).
+Flaws still open: 220 playlist-index numbers in filenames; 14 Music/Music folders; covers 331 files;
+years 474 files/202 albums; 196 core tracks missing; favorites 1980/2270, playlists 2801/3214;
+favorites-plan crashed once (exit 0xC0000005) and succeeded on retry; catalog-fill still the same 9.

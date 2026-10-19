@@ -37,3 +37,12 @@ def test_one_letter_titles_exact_only():
 def test_a_mix_never_matches_the_original():
     c = _canon("Be Without You")
     assert n._best_canon("Be Without You - Kendu Mix", "04", c) == (None, None)
+
+
+def test_unmatched_same_title_dedups_only_format_pairs_or_same_number():
+    keep = "Sade - The Ultimate Collection - 09 Sade (Version).flac"
+    assert not n._unmatched_dup("Sade - The Ultimate Collection - CD2 - 14 Sade (Remix).flac", keep)
+    assert not n._unmatched_dup("Central Cee - Commitment Issues - 03 Loading.flac",
+                                "Central Cee - Commitment Issues - 01 Loading.flac")
+    assert n._unmatched_dup("A - B - 03 Skit.mp3", "A - B - 07 Skit.flac")
+    assert n._unmatched_dup("A - B - 03 Skit.mp3", "A - B - 03 Skit.mp3")
