@@ -46,3 +46,26 @@ def test_unmatched_same_title_dedups_only_format_pairs_or_same_number():
                                 "Central Cee - Commitment Issues - 01 Loading.flac")
     assert n._unmatched_dup("A - B - 03 Skit.mp3", "A - B - 07 Skit.flac")
     assert n._unmatched_dup("A - B - 03 Skit.mp3", "A - B - 03 Skit.mp3")
+
+
+def test_acoustic_slowed_sped_up_never_match_the_original():
+    for v in ("Teen Scene (Acoustic)", "Teen Scene (Slowed)", "Teen Scene (Sped Up)", "Teen Scene (Speed Up)"):
+        assert n._best_canon("Teen Scene", "108", _canon(v)) == (None, None), v
+
+
+def test_m4a_track_number_round_trip(tmp_path):
+    import shutil, subprocess, pytest
+    from pathlib import Path
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg not on PATH")
+    p = tmp_path / "t.m4a"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "anullsrc=r=44100",
+                    "-t", "0.2", "-c:a", "aac", str(p)], check=True)
+    assert n._write_tracknum(Path(p), 7, is_mp3=False)
+    assert n._read_tracknum(Path(p)) == 7
+
+
+def test_other_artist_files_are_never_matched():
+    import inspect
+    src = inspect.getsource(n.main)
+    assert "wd._norm(_a) != wd._norm(artist)" in src

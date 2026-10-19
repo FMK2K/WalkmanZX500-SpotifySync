@@ -72,7 +72,8 @@ _MATCH_MIN = 0.86      # fuzzy title score to accept a canonical-track match
 _fz = _dl._fuzzy_norm_title
 # 2026-10-17: _fz drops " - Instrumental", so an instrumental matched (and was
 # hard-deleted as a dup of) the vocal track. A version marker must agree.
-_VERSION = re.compile(r"\b(instrumental|acapella|a cappella|remix|mix|live|demo)\b", re.I)
+_VERSION = re.compile(r"\b(instrumental|acapella|a cappella|remix|mix|live|demo|acoustic|"
+                      r"slowed|reverb|sped up|speed up|nightcore)\b", re.I)
 # 2026-10-18: names are cut at 60 chars, often mid "(feat. A, B and C" — no ")"
 _UNCLOSED = re.compile(r"\s*[\(\[][^\)\]]*$")
 ROOT = Path(__file__).resolve().parent.parent / "state"   # <repo>/state (src/ reorg)
@@ -89,7 +90,8 @@ def _read_tracknum(local: Path) -> int:
         for k in ("TRCK", "tracknumber", "trkn", "\xa9trk"):
             v = a.tags.get(k)
             if v:
-                s = str(v[0] if isinstance(v, list) else v)
+                v = v[0] if isinstance(v, list) else v
+                s = str(v[0] if isinstance(v, tuple) else v)   # mp4 trkn = (n, total)
                 s = s.split("/")[0].strip().strip("()[]' ")
                 if s.isdigit():
                     return int(s)
@@ -208,6 +210,11 @@ def _write_tracknum(local: Path, tnum: int, is_mp3: bool) -> bool:
             id3.delall("TRCK")
             id3.add(TRCK(encoding=3, text=[str(tnum)]))
             save_v23_id3(id3)
+        elif local.suffix.lower() in (".m4a", ".mp4", ".aac"):
+            from mutagen.mp4 import MP4
+            a = MP4(local)
+            a["trkn"] = [(tnum, (a.get("trkn") or [(0, 0)])[0][1])]
+            a.save()
         else:
             from mutagen.flac import FLAC
             a = FLAC(local)
@@ -377,6 +384,12 @@ def main() -> int:
         by_canon: dict = collections.defaultdict(list)   # tnum -> [(f, title, ctitle)]
         unmatched: list = []
         for f, _a, _al, title in parsed:
+            # 2026-10-19: a file by another artist sharing the folder ("Sunset":
+            # LUCKI + Amber Navran) is a different song -- never match/dedup it.
+            if wd._norm(_a) != wd._norm(artist):
+                n_unmatched += 1
+                print(f"   ??  other artist ({_a}), left alone: {f['filename']}")
+                continue
             tnum, ctitle = _best_canon(title, _file_num(f["filename"]), canon)
             if tnum is None:
                 unmatched.append((f, title))

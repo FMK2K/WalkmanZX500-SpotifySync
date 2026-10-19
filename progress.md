@@ -5784,3 +5784,14 @@ title (Sade "(Remix)" CD2 14+15, Skaiwater "(Mix)") -> now only a format pair or
 Flaws still open: 220 playlist-index numbers in filenames; 14 Music/Music folders; covers 331 files;
 years 474 files/202 albums; 196 core tracks missing; favorites 1980/2270, playlists 2801/3214;
 favorites-plan crashed once (exit 0xC0000005) and succeeded on retry; catalog-fill still the same 9.
+
+### cont.83 -- 2026-10-19: normalize --execute --exhaustive (user ran it from the GUI)
+folders_touched=389 hard_deleted_dupes=114 tag_fixed=385 renumbered=369 no_tracklist=51 unmatched=81.
+Verified on device: 113/114 deletes left a same-artist copy. LOST: "Amber Navran - Sunset - 29 Sunset.mp3"
+(folder SD Music/Sunset also held LUCKI - Sunset; title-only match) -> re-download needed.
+Fixed (uncommitted): files by another artist in the folder are never matched/deduped; _VERSION +=
+acoustic/slowed/reverb/sped up/speed up/nightcore (5 files were renamed to a variant title: CDG Call Me
+Baby (Sped Up), Maeta Teen Scene (Acoustic), Sam Wills Kool Aid (Acoustic), Sophie Marks MADE UP (Slowed),
+Tayc Encore la (Speed Up) -- check audio vs name); m4a TRCK write (was FLAC-only, ~25 "not a valid FLAC"
+failures) + m4a trkn read. Also: "Inner Wave - III - 02 American Spirits.flac" is not a valid FLAC (corrupt).
+Step-3 sandbox dry-run started 01:35 (log dryrun_auditor_1019.log, 1 pass): 11237 files.
