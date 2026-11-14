@@ -165,3 +165,4 @@ android/walkman_skin/build/
 
 # ...but keep Android app source XML (manifests, layouts, resource values)
 !android/**/*.xml
+android/walkman_skin/debug.keystore

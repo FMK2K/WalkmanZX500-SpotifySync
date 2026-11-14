@@ -167,8 +167,11 @@ frame loop.
 
 ## Milestones (incremental, each independently testable)
 1. **M0 Phase 0 dumpsys proof** → GO/NO-GO. *(no code)*
-2. **M1** skeleton + notification-listener permission + logs the live session metadata/state.
-3. **M2** static cassette drawn from album Palette (colour + translucency correct, not animated).
+2. **M1** ✅ DONE — framework-only probe app; confirmed Sony gives live position/duration/art.
+3. **M2** ✅ DONE — static album-tinted translucent cassette, live Sony data, verified on-device.
+   (Own colour extractor instead of AndroidX Palette → stays on the Gradle-free build. Cover shows
+   through the centre window; shell tint from cover + per-album seeded translucency.)
+   Refinement backlog for M3: album-art could also be a faint full-shell backdrop; retune reel size.
 4. **M3** reels spin; pack radii wind across via self-clocked position + duration (metadata/library);
    play/pause/next/prev wired. (No seek — Sony constraint.)
 5. **M4** transport + volume + HR badge; graceful degradation (spin-only if duration unknown).

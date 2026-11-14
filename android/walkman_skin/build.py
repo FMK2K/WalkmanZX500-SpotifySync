@@ -61,13 +61,15 @@ def main():
     with zipfile.ZipFile(unsigned, "a", zipfile.ZIP_DEFLATED) as z:
         z.write(OUT / "classes.dex", "classes.dex")
 
-    # 5) align + sign
+    # 5) align + sign (stable keystore kept OUTSIDE the wiped build dir, so app
+    #    updates keep the same signature; created once)
     aligned, apk = OUT / "aligned.apk", OUT / "walkman_skin.apk"
-    ks = OUT / "debug.keystore"
+    ks = HERE / "debug.keystore"
     run(BT / "zipalign.exe", "-f", "4", unsigned, aligned)
-    run(JDK / "keytool.exe", "-genkeypair", "-keystore", ks, "-storepass", "android",
-        "-keypass", "android", "-alias", "d", "-keyalg", "RSA", "-keysize", "2048",
-        "-validity", "10000", "-dname", "CN=WalkmanSkin")
+    if not ks.exists():
+        run(JDK / "keytool.exe", "-genkeypair", "-keystore", ks, "-storepass", "android",
+            "-keypass", "android", "-alias", "d", "-keyalg", "RSA", "-keysize", "2048",
+            "-validity", "10000", "-dname", "CN=WalkmanSkin")
     run(JDK / "java.exe", "-jar", BT / "lib/apksigner.jar", "sign",
         "--ks", ks, "--ks-pass", "pass:android", "--out", apk, aligned)
     print("built", apk)
