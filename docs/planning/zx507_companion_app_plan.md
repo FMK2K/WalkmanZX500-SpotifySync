@@ -1,0 +1,143 @@
+# ZX507 "Hi-Fi Silver" Companion App — Route 1 build plan
+
+Chosen route from `zx507_skin_plan.md` §1: a no-root Kotlin app that controls the stock player
+(`com.sony.walkman.highresmediaplayer`) through its MediaSession, so **Sony keeps doing playback**
+(hi-res / DSEE / Direct Source / EQ all intact) while we render our own skin — centred on a crisp,
+album-reactive **procedural cassette animation**.
+
+**Audience:** the build (you + future sessions). **Status:** PLAN ONLY, no code yet.
+**Non-negotiable first step:** Phase 0 proves the session actually exposes what we need before any
+app is written.
+
+---
+
+## Phase 0 — Feasibility proof (READ-ONLY on device, gating)
+
+Everything downstream assumes Sony publishes a usable MediaSession. Confirm it first, while a
+track is playing on the stock player:
+
+- `adb shell dumpsys media_session` → find the `com.sony.walkman.highresmediaplayer` session and record:
+  - [ ] **Metadata keys present** — title, artist, album, `METADATA_KEY_DURATION`, and crucially
+        `METADATA_KEY_ALBUM_ART` (a real Bitmap) vs only an ART_URI. (If art is URI/absent we read
+        hi-res art from MediaStore / the on-device file instead — we already know the library.)
+  - [ ] **Supported actions bitmask** — PLAY, PAUSE, SKIP_NEXT, SKIP_PREV, SEEK_TO. (Seek may be
+        absent; if so, scrubber becomes display-only.)
+  - [ ] **PlaybackState** updates position + `speed` as expected.
+- `adb shell dumpsys media_session | grep -i volume` / confirm `STREAM_MUSIC` responds to
+  `AudioManager`. The Walkman's hardware buttons already target the active session.
+
+**Gate:** if title/art/duration + play/pause/skip are present → GO. If the session is private or
+metadata-less → this route degrades to display-only and we reconsider. (Standard Android music
+apps almost always expose this; verify, don't assume.)
+
+---
+
+## Phase 1 — App skeleton & session bridge
+
+- **Stack:** Kotlin + Jetpack Compose, single Activity, `minSdk 28` / `target 28`, Material3 theme
+  seeded with the Hi-Fi Silver palette already in `android/hifi_silver_overlay/build.py`
+  (reuse the same hex values so overlay + app match).
+- **Permission:** `BIND_NOTIFICATION_LISTENER_SERVICE` — a `NotificationListenerService` is the
+  supported way to reach `MediaSessionManager.getActiveSessions(...)` without system privilege.
+  User grants once in Settings → Notification access; app shows a first-run prompt + deep link.
+- **Bridge:** resolve the Sony `MediaController`, register `MediaController.Callback`:
+  - `onMetadataChanged` → title / artist / album / art bitmap / duration.
+  - `onPlaybackStateChanged` → state / position / speed.
+  - Position is **interpolated** (last state position + speed × elapsed), not polled, with a
+    ~250 ms UI tick; re-sync on every state change.
+- **Transport:** `controller.transportControls` for play/pause/next/prev/seekTo.
+  Volume via `AudioManager.setStreamVolume(STREAM_MUSIC, …)`.
+
+---
+
+## Phase 2 — The cassette renderer (the centrepiece)
+
+Reference look: the translucent tinted-shell grid (shells where reels/hubs/screws/tape show
+through the plastic) + a crisp, premium photoreal feel with an optional scratch/grain overlay.
+**Everything is drawn procedurally (vector) on a Compose `Canvas`** — no Sony sprite JPGs — so it's
+razor-sharp at the device's native resolution and reacts to *real* playback position, not a 57-
+frame loop.
+
+### 2a. Colour + translucency from the album cover
+- Extract with **androidx.palette** `Palette` from the current art bitmap:
+  `vibrant → dominant → muted` fallback chain = **shell tint**; a darker swatch = internal cavity;
+  `lightVibrant`/`titleTextColor` = label + text contrast.
+- **Translucency maps to the art, per the grid refs:**
+  - Shell fill = tint at **alpha ≈ 0.70–0.82**, composited over a darker "mechanism" layer so the
+    reels/tape read through it (the tinted-transparent cassettes in the grid).
+  - Drive *how* transparent by cover **saturation**: vivid, saturated covers → more transparent &
+    glossy (florescent/transparent shells); muted covers → more opaque, frosted (pea-green/lavender
+    end of the grid). One tunable `translucency = f(saturation, lightness)`.
+  - Optional flavours mirroring the grid: **glitter** (sparse specular speckle) and **foil**
+    (metallic gradient) as toggles, off by default.
+- **Crossfade** shell colour over ~400 ms on track change so it feels like the tape colour "is" the
+  album. Cache palette per album to avoid recompute.
+
+### 2b. Geometry (all proportional, resolution-independent)
+- Compact-cassette proportions (~100 × 64 unit shell, rounded corners), scaled to fit width.
+- Two reels (supply L, take-up R) centred on hub axes; hub teeth (sprocket) drawn inside the hub
+  window; two circular hub windows; central label area; screw dots; the lower "tape path" slot.
+- **Tape pack radius** on each reel from progress: `rL = f(1 - p)`, `rR = f(p)` where
+  `p = position/duration`, so the tape visibly winds left→right across the track. Min/max radii
+  clamp to hub and shell.
+
+### 2c. Animation
+- Reels spin **only while playing**; `Animatable` angular position driven by Choreographer/
+  Compose frame clock. **Constant linear tape speed** → angular velocity ∝ `1/packRadius`, so the
+  nearly-empty reel spins faster (physically correct, looks right).
+- Pause = ease spin to rest (~300 ms), not a hard stop. Seek = jump pack radii + a short catch-up.
+- Subtle life: faint tape sheen, a moving specular highlight across the glossy shell, gentle
+  parallax of the highlight on device tilt (optional, `SensorManager`, cheap).
+
+### 2d. Crispness / premium finish (flyerwrk cue)
+- Vector strokes + radial/linear gradients for shell depth (edge darkening, top highlight).
+- **Optional grain/scratch overlay** at low opacity, toggleable (retro vs clean), as the top layer.
+- Target 60 fps; keep the per-frame path allocation-free (prebuild Paths, mutate transforms only).
+
+---
+
+## Phase 3 — Screen layout & controls
+
+- **Now-playing:** cassette fills the upper two-thirds; title/artist/album below on the J-card label;
+  HR badge when the track is hi-res (reuse `ic_audio_play_hr_mark` → accent).
+- **Transport row:** prev / play-pause / next in brushed-silver glyphs (reuse the app's own palette;
+  no Sony assets needed). Seek bar = the tape path itself (scrub = `seekTo`), with a thin fallback bar.
+- **Volume:** vertical edge slider or rely on hardware buttons.
+- **Shuffle/repeat** reflect + toggle session state (if the action is supported — Phase 0).
+- Degrade gracefully when an action/metadata is missing (hide the control, don't crash).
+
+---
+
+## Phase 4 — Build, install, iterate
+
+- Gradle wrapper + AGP + Kotlin + Compose; builds against installed SDK (platforms 34/35,
+  build-tools 35, JDK 19 present). Sign with a local debug/release key (gitignored, like the
+  overlay keystore).
+- `adb install -r` — plain user app, **zero brick risk, fully reversible** (`adb uninstall`).
+- Live-iterate colour/geometry constants against real albums on device.
+
+---
+
+## Milestones (incremental, each independently testable)
+1. **M0 Phase 0 dumpsys proof** → GO/NO-GO. *(no code)*
+2. **M1** skeleton + notification-listener permission + logs the live session metadata/state.
+3. **M2** static cassette drawn from album Palette (colour + translucency correct, not animated).
+4. **M3** reels spin with real position; pack radii wind across; play/pause/seek wired.
+5. **M4** transport + volume + shuffle/repeat + HR badge; graceful degradation.
+6. **M5** polish: crossfades, sheen, optional grain/glitter/foil, tilt parallax.
+
+---
+
+## Known trade-offs & open questions
+- **Loses Sony's live cassette screen** — accepted; we render our own (crisper, album-reactive).
+- **Separate app icon**, not the stock player UI — you open this to get the skin.
+- **Album-art resolution** from the session may be low → fall back to on-device hi-res file art
+  (we already map the library). Confirm in Phase 0.
+- **Seek/shuffle support** depends on Sony's exposed actions — Phase 0 decides.
+- **Spectrum/VU visualizer** would need `RECORD_AUDIO` + `Visualizer` on session 0 and may read
+  zero against Sony's path — **out of scope for v1**, revisit later.
+
+## Reuse from existing work
+- Palette + 53 brushed-silver glyph pipeline: `android/hifi_silver_overlay/build.py`.
+- Playlists/favorites already managed on the Sony side (`walkman_favplaylist_apply.py`,
+  `restar_merged.json`) — unaffected; the app only *controls* playback, it doesn't own the library.

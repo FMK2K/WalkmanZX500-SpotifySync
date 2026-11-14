@@ -84,6 +84,7 @@ this device:
 ## Recommended path forward
 1. **Build Route 1 (companion app)** — the only route that keeps Sony's audio *and* gives a full
    custom skin, at zero risk. Accept losing the live cassette animation (or rebuild our own).
+   → **Detailed build plan + album-reactive cassette renderer: `zx507_companion_app_plan.md`.**
 2. **Layer Route 3** if you also want a global monochrome/retro grade over everything.
 3. Only try **Route 2** if keeping Sony's literal cassette screen matters more than DAC-quality
    audio — and verify the audio downgrade first with the 24/96 test before building it out.
