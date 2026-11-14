@@ -158,3 +158,6 @@ desktop.ini
 !task_plan.md
 !progress.md
 !findings.md
+
+# Hi-Fi Silver overlay build output (generated, incl. keystore)
+android/hifi_silver_overlay/build/
