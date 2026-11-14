@@ -30,6 +30,44 @@ track is playing on the stock player:
 metadata-less → this route degrades to display-only and we reconsider. (Standard Android music
 apps almost always expose this; verify, don't assume.)
 
+### Phase 0 RESULTS (2026-11-14, both players active on device)
+
+| | Sony `highresmediaplayer` | **AIMP** `com.aimp.player` |
+|---|---|---|
+| actions | `126` = play/pause/next/prev/ff/rew | `2375167` = above **+ SEEK_TO** + custom (favs, repeat, group) |
+| **position** | **0 — not reported** while state=playing | **live** (e.g. 75867 ms) |
+| metadata | size 8 (title/artist/album) | size 15, **queue of 12,154**, ratings (hearts) |
+| state seen | 3 (playing) | 2 (paused) |
+
+**Verdict:** GO, but the control target decides the design:
+- **AIMP is the far better target** — live position + SEEK_TO are exactly what the cassette
+  winding + scrubbing need. Sony's session gives **no seek and position=0**, so against Sony the
+  cassette can only spin (no wind-across, no scrub) and the seek bar is display-only.
+- User is **already running AIMP** with their full library loaded → the "keep Sony's DSP" concern
+  is likely moot. Trade-off if targeting AIMP: no Sony *software* DSP (DSEE/Vinyl/Direct Source);
+  hardware S-Master amp is still in the OS path.
+- **AIMP also natively supports skins** (`.aimpskin`, the format of the original Hi-Fi Silver ref
+  aimp.ru#1220) — but album-reactive procedural translucency is beyond that format, so the
+  companion app is still the path for *our* cassette; it would just control AIMP.
+
+**Residual Phase 0 item:** confirm album-art delivery (Bitmap vs URI) + `METADATA_KEY_DURATION`
+for the chosen target by reading the live `MediaMetadata` from M1 (dumpsys truncates to description).
+
+### DECISION — control target = **SONY** (locked 2026-11-14, user choice)
+Keeps Sony's software DSP (DSEE/Vinyl/Direct Source). Confirmed hard constraints on this target
+(two dumpsys samples 5 s apart, across a track change: `position=0`, `updated` unchanged):
+- **No playback position from the session** — permanently 0.
+- **No SEEK_TO** (`actions=126`) → **no scrubbing**; the tape/seek bar is **display-only**.
+- Works: play / pause / next / prev / fast-fwd / rewind; title/artist/album metadata.
+
+**Position workaround (so the cassette can still wind, approximately):**
+- **Self-clock** elapsed time in-app: start a monotonic counter on `state→PLAYING`, hold on
+  `PAUSED`, reset on metadata (track) change. speed is 1.0.
+- **Duration** from `METADATA_KEY_DURATION` if present (verify in M1), else **look it up in this
+  project's own library index** by title/artist/album — we already store every track's duration.
+- Winding = `self_elapsed / duration`, clamped. **Caveat:** if the user seeks *inside Sony's app*
+  we can't see it, so the wind desyncs until the next track resets the counter. Accept this.
+
 ---
 
 ## Phase 1 — App skeleton & session bridge
@@ -81,8 +119,9 @@ frame loop.
 - Two reels (supply L, take-up R) centred on hub axes; hub teeth (sprocket) drawn inside the hub
   window; two circular hub windows; central label area; screw dots; the lower "tape path" slot.
 - **Tape pack radius** on each reel from progress: `rL = f(1 - p)`, `rR = f(p)` where
-  `p = position/duration`, so the tape visibly winds left→right across the track. Min/max radii
-  clamp to hub and shell.
+  `p = self_elapsed/duration` (see Sony position workaround — no session position), so the tape
+  visibly winds left→right across the track. Min/max radii clamp to hub and shell. If duration is
+  unknown (not in metadata and not found in the library index), fall back to spin-only (no wind).
 
 ### 2c. Animation
 - Reels spin **only while playing**; `Animatable` angular position driven by Choreographer/
@@ -103,8 +142,9 @@ frame loop.
 
 - **Now-playing:** cassette fills the upper two-thirds; title/artist/album below on the J-card label;
   HR badge when the track is hi-res (reuse `ic_audio_play_hr_mark` → accent).
-- **Transport row:** prev / play-pause / next in brushed-silver glyphs (reuse the app's own palette;
-  no Sony assets needed). Seek bar = the tape path itself (scrub = `seekTo`), with a thin fallback bar.
+- **Transport row:** prev / play-pause / next (+ optional ff/rew) in brushed-silver glyphs (reuse
+  the app's own palette; no Sony assets needed). **Seek bar is display-only** — Sony exposes no
+  SEEK_TO, so the tape path shows progress but is not scrubbable (don't wire a scrub gesture).
 - **Volume:** vertical edge slider or rely on hardware buttons.
 - **Shuffle/repeat** reflect + toggle session state (if the action is supported — Phase 0).
 - Degrade gracefully when an action/metadata is missing (hide the control, don't crash).
@@ -125,8 +165,9 @@ frame loop.
 1. **M0 Phase 0 dumpsys proof** → GO/NO-GO. *(no code)*
 2. **M1** skeleton + notification-listener permission + logs the live session metadata/state.
 3. **M2** static cassette drawn from album Palette (colour + translucency correct, not animated).
-4. **M3** reels spin with real position; pack radii wind across; play/pause/seek wired.
-5. **M4** transport + volume + shuffle/repeat + HR badge; graceful degradation.
+4. **M3** reels spin; pack radii wind across via self-clocked position + duration (metadata/library);
+   play/pause/next/prev wired. (No seek — Sony constraint.)
+5. **M4** transport + volume + HR badge; graceful degradation (spin-only if duration unknown).
 6. **M5** polish: crossfades, sheen, optional grain/glitter/foil, tilt parallax.
 
 ---
