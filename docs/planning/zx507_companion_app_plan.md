@@ -54,19 +54,23 @@ apps almost always expose this; verify, don't assume.)
 for the chosen target by reading the live `MediaMetadata` from M1 (dumpsys truncates to description).
 
 ### DECISION — control target = **SONY** (locked 2026-11-14, user choice)
-Keeps Sony's software DSP (DSEE/Vinyl/Direct Source). Confirmed hard constraints on this target
-(two dumpsys samples 5 s apart, across a track change: `position=0`, `updated` unchanged):
-- **No playback position from the session** — permanently 0.
-- **No SEEK_TO** (`actions=126`) → **no scrubbing**; the tape/seek bar is **display-only**.
-- Works: play / pause / next / prev / fast-fwd / rewind; title/artist/album metadata.
+Keeps Sony's software DSP (DSEE/Vinyl/Direct Source).
 
-**Position workaround (so the cassette can still wind, approximately):**
-- **Self-clock** elapsed time in-app: start a monotonic counter on `state→PLAYING`, hold on
-  `PAUSED`, reset on metadata (track) change. speed is 1.0.
-- **Duration** from `METADATA_KEY_DURATION` if present (verify in M1), else **look it up in this
-  project's own library index** by title/artist/album — we already store every track's duration.
-- Winding = `self_elapsed / duration`, clamped. **Caveat:** if the user seeks *inside Sony's app*
-  we can't see it, so the wind desyncs until the next track resets the counter. Accept this.
+**M1 LIVE-CONTROLLER FINDINGS (2026-11-14, corrects the dumpsys reading):** read via a real
+`MediaController`, the Sony session is much richer than dumpsys implied —
+- ✅ **Live position** — advances correctly (pos 55524 → 65101 over ~9.5 s at 1.0×). The dumpsys
+  `position=0` was a snapshot artefact; **real position IS available**, so the cassette winds
+  accurately with **no self-clock needed**.
+- ✅ **`METADATA_KEY_DURATION` present** (e.g. 240822 ms).
+- ✅ **Album art is delivered** as a **500×500 Bitmap under `METADATA_KEY_ART`** (note: *not*
+  `METADATA_KEY_ALBUM_ART`, which is null — read ART, fall back to ALBUM_ART). Hi-res art can still
+  come from the on-device file if 500² isn't enough.
+- ❌ **No SEEK_TO** (`actions=126`, `seek=false`) → **no scrubbing**; the tape/seek bar is
+  **display-only**. Works: play / pause / next / prev / fast-fwd / rewind.
+
+**Cassette position = real `PlaybackState.getPosition()`** interpolated between callbacks
+(last position + speed × elapsed). Self-clocking is dropped (keep only as a fallback if a given
+track ever reports no duration).
 
 ---
 
@@ -119,9 +123,9 @@ frame loop.
 - Two reels (supply L, take-up R) centred on hub axes; hub teeth (sprocket) drawn inside the hub
   window; two circular hub windows; central label area; screw dots; the lower "tape path" slot.
 - **Tape pack radius** on each reel from progress: `rL = f(1 - p)`, `rR = f(p)` where
-  `p = self_elapsed/duration` (see Sony position workaround — no session position), so the tape
-  visibly winds left→right across the track. Min/max radii clamp to hub and shell. If duration is
-  unknown (not in metadata and not found in the library index), fall back to spin-only (no wind).
+  `p = position/duration` from the live `PlaybackState` + `METADATA_KEY_DURATION` (both confirmed
+  available on Sony in M1), so the tape visibly winds left→right across the track. Min/max radii
+  clamp to hub and shell. Fall back to spin-only only if a track ever reports no duration.
 
 ### 2c. Animation
 - Reels spin **only while playing**; `Animatable` angular position driven by Choreographer/
