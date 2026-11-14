@@ -62,14 +62,17 @@ frame loop.
 - Extract with **androidx.palette** `Palette` from the current art bitmap:
   `vibrant → dominant → muted` fallback chain = **shell tint**; a darker swatch = internal cavity;
   `lightVibrant`/`titleTextColor` = label + text contrast.
-- **Translucency maps to the art, per the grid refs:**
-  - Shell fill = tint at **alpha ≈ 0.70–0.82**, composited over a darker "mechanism" layer so the
-    reels/tape read through it (the tinted-transparent cassettes in the grid).
-  - Drive *how* transparent by cover **saturation**: vivid, saturated covers → more transparent &
-    glossy (florescent/transparent shells); muted covers → more opaque, frosted (pea-green/lavender
-    end of the grid). One tunable `translucency = f(saturation, lightness)`.
-  - Optional flavours mirroring the grid: **glitter** (sparse specular speckle) and **foil**
-    (metallic gradient) as toggles, off by default.
+- **Translucency is randomised per album (stable), per the grid refs:**
+  - Shell fill = tint composited over a darker "mechanism" layer so the reels/tape read through it
+    (the tinted-transparent cassettes in the grid).
+  - **How transparent is random per album, not a saturation formula** — but **seeded from the album
+    identity** (`Random(hash(albumId ?: "artist|album")).nextFloat()`) so a given album *always*
+    gets the same shell and doesn't reshuffle on every reopen; across albums it varies freely.
+  - Map that seeded 0..1 roll onto a sensible band, `alpha ≈ 0.62–0.88`, so every shell still reads
+    as tinted plastic (never fully opaque, never invisible) while spanning the grid's clear→frosted
+    range. Keep one clamp constant to tune the band later.
+  - Optional flavours mirroring the grid — **glitter** (sparse specular speckle) and **foil**
+    (metallic gradient) — also rolled from the same per-album seed, off by default.
 - **Crossfade** shell colour over ~400 ms on track change so it feels like the tape colour "is" the
   album. Cache palette per album to avoid recompute.
 
