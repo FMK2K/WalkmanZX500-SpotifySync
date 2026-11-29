@@ -4800,3 +4800,7 @@ R3 No genre stage reaches new downloads: the spiral "tag" stage works per
 - Task 47.5: src/walkman_genre_backfill.py (album > cache > library > device >
   graph > Deezer-normalized; resumable; recovery stash). 12 tests. Device run:
   dry-run first, then write — needs user go-ahead per run.
+
+## Task 49 -- GUI Studio redesign + download format picker (2026-11-01)
+Plan: docs/planning/gui_studio_redesign.md
+### Status: BUILT on branch gui-studio (uncommitted). Full-suite compare pending. Qobuz login still rejected, needs user.

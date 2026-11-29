@@ -124,7 +124,7 @@ def main() -> int:
         "mislabel_redownload.py", "walkman_fav_upgrade.py", "walkman_incompleteness_scan.py",
         "artist_completeness_filter.py", "walkman_favplaylist_apply.py",
         "spotify_scrape_fallback.py", "walkman_link_sync.py",
-        "walkman_genre_backfill.py",
+        "walkman_genre_backfill.py", "walkman_tree_gen.py", "walkman_backup.py",
     }
     if not args or args[0] not in MODES:
         print(
@@ -1064,7 +1064,8 @@ def main() -> int:
                 #   used only if WPD/comtypes is unavailable on this machine.
                 # inferior_format: mp3/m4a where FLAC exists — FLAC copy is kept
                 # small_file:      4096-byte corrupt stubs — not worth saving to PC
-                _log_path = _P(__file__).parent / ".dedup_log.json"
+                import config as _cfg
+                _log_path = _cfg.STATE_DIR / ".dedup_log.json"
                 if not _log_path.exists():
                     log.error("[DeepClean] .dedup_log.json not found")
                     return 1
@@ -1213,7 +1214,8 @@ def main() -> int:
                 # Load progress from prior interrupted runs so re-runs skip
                 # already-deleted files (device GC on 98%-full SD card hangs
                 # after ~9 files; multiple short runs accumulate progress).
-                _prog_file = _P(__file__).parent / ".deep_clean_progress.json"
+                import config as _cfg
+                _prog_file = _cfg.STATE_DIR / ".deep_clean_progress.json"
                 _already_done: set = set()   # "storage|parts|filename" for done (deleted or NF) files
                 _hung_parts: set = set()     # parts_tuples that hung last run — deferred to end of queue
                 if _prog_file.exists():

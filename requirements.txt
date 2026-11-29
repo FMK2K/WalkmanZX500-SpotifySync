@@ -8,6 +8,7 @@
 # importable on Linux/macOS for static analysis and CI.
 
 # ── Core (cross-platform) ─────────────────────────────────────────
+customtkinter>=5.2          # sidebar GUI
 mutagen>=1.45,<2.0          # ID3 / FLAC tag I/O
 spotipy>=2.22,<3.0          # Spotify Web API client (online mode)
 requests>=2.28,<3.0         # HTTP client used by genre/cover lookups

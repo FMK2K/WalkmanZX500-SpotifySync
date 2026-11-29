@@ -59,13 +59,14 @@ def fetch_synced_lyrics(
     artist: str,
     album: str = "",
     duration_s: int = 0,
+    force: bool = False,
 ) -> Optional[LyricsResult]:
     """Query LRCLIB for lyrics. Never raises; returns None on any failure or miss.
 
     duration_s is optional but recommended — LRCLIB's documented +/-2s
     tolerance uses it to disambiguate remasters/radio edits/album pressings.
     """
-    if not _cfg("LYRICS_ENABLED", False):
+    if not force and not _cfg("LYRICS_ENABLED", False):
         return None
     if not title or not artist:
         return None

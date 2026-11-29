@@ -1443,6 +1443,11 @@ def _pass_zero_length(files: list, size_lookup: Callable,
 # AFTER:  FLAC > M4A > AAC > OGG > OPUS > MP3 > WMA > WAV
 # This means: when M4A+MP3 exist, M4A is kept (higher bitrate AAC container)
 # and MP3 is flagged for deletion. 1,794 duplicate groups = ~14.4 GB recoverable.
+def _track_no(entry: dict) -> str:
+    """Track number without padding, so '01' and '1' don't read as a conflict."""
+    return str(entry.get("track_number") or entry.get("disc_track") or "").strip().lstrip("0")
+
+
 _FORMAT_PREFERENCE = [".flac", ".m4a", ".aac", ".ogg", ".opus", ".mp3", ".wma", ".wav"]
 
 
@@ -1500,6 +1505,7 @@ def _pass_format_dominance(files: list, already_flagged: set,
     _title_only_survived = 0
     _title_only_rejected = 0
     _strict_skipped = 0
+    _track_conflicts = 0
 
     key_entries: dict = defaultdict(list)
     key_strength: dict = {}
@@ -1565,37 +1571,16 @@ def _pass_format_dominance(files: list, already_flagged: set,
             strength = key_strength.get(key, "title_only")
             keep = by_ext[best_ext][0]
 
-            # MK22 B2.1: Track number conflict guard.
-            # ROOT CAUSE (LOG_5_5_26): Joey Bada$$ 1999 album had "Daily Routine"
-            # stored as track 01 (MP3) and track 10 (M4A) — different track numbers
-            # for the same title. Dedup went in circles trying to resolve this.
-            # Fix: before deleting, check if candidates share title but differ in
-            # track number. If TRACK_NUMBER_CONFLICT_GUARD=True, defer to report-only.
-            try:
-                import config as _cfg_b21
-                if getattr(_cfg_b21, "TRACK_NUMBER_CONFLICT_GUARD", True):
-                    _tracknums = set()
-                    for _e in entries:
-                        _tn = _e.get("track_number") or _e.get("disc_track") or ""
-                        if str(_tn).strip(): _tracknums.add(str(_tn).strip())
-                    if len(_tracknums) > 1:
-                        log.warning(
-                            f"  [Dedup/B2.1] TRACK_NUMBER_CONFLICT — "
-                            f"'{key}' has conflicting track numbers {_tracknums}. "
-                            f"Deferring to report-only to prevent wrong-file deletion."
-                        )
-                        for _e in entries[1:]:
-                            plan.candidates.append(DedupCandidate(
-                                storage=_e.get("storage",""),
-                                parts=_e.get("parts",[]),
-                                filename=_e.get("filename",""),
-                                reason="track_number_conflict_deferred",
-                                keep_path="",
-                                confidence=0.0,
-                            ))
-                        continue
-            except Exception as _e_b21:
-                pass
+            # MK22 B2.1: Track number conflict guard. Same title, different track
+            # number can be a different recording (Fireboy "10 Peru" vs "13 Peru"
+            # feat. Ed Sheeran), so that pair is never a deletion candidate.
+            if getattr(config, "TRACK_NUMBER_CONFLICT_GUARD", True):
+                _tn_e, _tn_keep = _track_no(e), _track_no(keep)
+                if _tn_e and _tn_keep and _tn_e != _tn_keep:
+                    _track_conflicts += 1
+                    log.debug(f"  [Dedup/B2.1] TRACK_NUMBER_CONFLICT kept {e['filename']!r} "
+                              f"(track {_tn_e}) vs {keep['filename']!r} (track {_tn_keep})")
+                    continue
 
             if strength == "title_only" and use_ai:
                 cache_key = (e["filename"].lower(), keep["filename"].lower())
@@ -1676,6 +1661,10 @@ def _pass_format_dominance(files: list, already_flagged: set,
                 superior_path=superior,
             ))
             already_flagged.add(ident)
+
+    if _track_conflicts:
+        log.warning(f"[Dedup/B2.1] TRACK_NUMBER_CONFLICT kept {_track_conflicts} file(s): same title, "
+                    f"different track number, not treated as duplicates.")
 
     # MK39.1 L2 / Council D3 — end-of-pass summary at WARNING (high visibility).
     if _title_only_survived or _title_only_rejected or _strict_skipped:

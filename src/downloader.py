@@ -26,6 +26,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from mutagen.easyid3 import EasyID3
 from mutagen.id3 import ID3, ID3NoHeaderError, POPM
 from mutagen.flac import FLAC
+
+import format_target
 from mutagen.mp3 import MP3
 from mutagen.mp4 import MP4, MP4Cover
 
@@ -466,6 +468,7 @@ PROVIDER_TIMEOUTS: dict = getattr(config, "PROVIDER_TIMEOUTS", {
     "monochrome":   45,
     "tiddl":        15,
     "spotiflac":    60,
+    "qobuz":        180,
     "streamrip":    30,   # SINGLE command now (see _try_streamrip fix)
     "ytdlp":       120,
     "spotdl":       90,
@@ -2340,7 +2343,8 @@ def _deezer_search_track_url(artist: str, title: str, duration_ms: int = 0) -> s
         # nearest duration first; no match -> None so the waterfall moves on.
         items = [i for i in data.get("data", [])
                  if _names_match(title, i.get("title", ""))
-                 and _names_match(artist, i.get("artist", {}).get("name", ""))]
+                 and _names_match(artist, i.get("artist", {}).get("name", ""))
+                 and not _other_version(i.get("title", ""), title)]
         if duration_ms:
             items.sort(key=lambda i: abs(i.get("duration", 0) * 1000 - duration_ms))
         if items:
@@ -2456,6 +2460,17 @@ def _fill_missing_meta(track: dict, path: pathlib.Path) -> None:
         track["genre"] = _artist_modal_genre(artist) or raw or "Unknown"
 
 
+# A different recording when it's in the result but not in the requested title.
+_VERSION_WORDS = re.compile(
+    r"\b(pianoforte|piano version|karaoke|instrumental|acoustic|tribute|cover|"
+    r"sped up|slowed|nightcore|8-bit|lullaby|live at|live from)\b", re.I)
+
+
+def _other_version(found: str, wanted: str) -> str | None:
+    m = _VERSION_WORDS.search(found)
+    return m.group(0) if m and m.group(0).lower() not in wanted.lower() else None
+
+
 def _wrong_track_reason(path: pathlib.Path, artist: str, title: str, duration_ms: int) -> str | None:
     """Task 46 waterfall gate: why `path` is not the requested track, or None."""
     try:
@@ -2465,6 +2480,9 @@ def _wrong_track_reason(path: pathlib.Path, artist: str, title: str, duration_ms
     tags = (mf.tags if mf is not None and mf.tags is not None else {}) or {}
     tag_title = (tags.get("title") or [""])[0]
     tag_artist = (tags.get("artist") or [""])[0]
+    _version = _other_version(tag_title or path.stem, title)
+    if _version:
+        return f"version '{_version}'"
     if tag_title:
         if not _names_match(title, tag_title):
             return f"title '{tag_title}'"
@@ -2540,6 +2558,25 @@ def _try_streamrip(artist: str, title: str, output_dir: str, timeout_s: int,
             log.info(f"  [P2b/streamrip] downloaded: {files[0].name}")
             return True
     return False
+
+
+def _try_qobuz(artist: str, title: str, output_dir: str, timeout_s: int, quality: int) -> bool:
+    """Qobuz via streamrip search. Wrong hits are caught by _wrong_track_reason."""
+    cmd = ["rip", "-f", output_dir, "--no-db", "--no-progress", "-q", str(quality),
+           "search", "--first", "qobuz", "track", f"{artist} {_strip_feat(title)}"]
+
+    def _run():
+        try:
+            result = subprocess.run(cmd, capture_output=True, text=True,
+                                    encoding="utf-8", errors="replace",
+                                    timeout=timeout_s, cwd=output_dir, check=False)
+            if result.returncode != 0:
+                log.debug(f"  [qobuz] exit {result.returncode}: {(result.stdout + result.stderr)[:300]}")
+        except subprocess.TimeoutExpired:
+            pass
+
+    completed, error = _run_in_thread(_run, timeout_s)
+    return bool(completed and not error and _collect_downloaded_files(pathlib.Path(output_dir)))
 
 
 def _try_streamrip_album(artist: str, album: str, output_dir: str, timeout_s: int) -> list:
@@ -2862,8 +2899,8 @@ def apply_storage_aware_format_fallback(files: list, track: dict) -> list:
     _track_is_protected_from_downgrade). Never raises — returns `files`
     unchanged on any failure, when ffmpeg/free-space info is unavailable,
     or when the fallback simply doesn't apply."""
-    if not files:
-        return files
+    if not files or format_target.current() != "best":
+        return files  # an explicit format choice is never downgraded for space
     if not getattr(config, "FLAC_FIRST_ENABLED", False):
         return files  # nothing to fall back FROM if FLAC-first isn't even on
 
@@ -3025,6 +3062,15 @@ def _download_with_waterfall(
     if cached and cached in order:
         order = [cached] + [p for p in order if p != cached]
 
+    # An explicit format choice goes to Qobuz first, the only true 24-bit source.
+    _target = format_target.current()
+    _fallback = None   # best below-target result so far: (rank, files, provider, tmp, info)
+    if _target != "best":
+        if format_target.qobuz_ready() and not _provider_is_disabled("qobuz"):
+            order = ["qobuz"] + order
+        else:
+            log.warning("  [Format] Qobuz has no valid login; requested format may not be delivered")
+
     tidal_id = None
 
     # Track duration for adaptive timeout scaling.
@@ -3040,7 +3086,10 @@ def _download_with_waterfall(
         provider_tmp = pathlib.Path(tempfile.mkdtemp(dir=tmp_dir))
         log.info(f"  [Waterfall] trying {provider} ({eff_timeout}s)  '{artist} - {title}'")
 
-        if provider == "tidaldl":
+        if provider == "qobuz":
+            completed = _try_qobuz(_sanitize_for_flac_search(artist), _sanitize_for_flac_search(title),
+                                   str(provider_tmp), eff_timeout, format_target.QOBUZ_QUALITY[_target])
+        elif provider == "tidaldl":
             _isrc = track.get("isrc", "")
             completed, tidal_id = _try_tidaldl(artist, title, str(provider_tmp), eff_timeout, isrc=_isrc)
         elif provider == "tidaldl_url" and tidal_id:
@@ -3087,10 +3136,25 @@ def _download_with_waterfall(
             if files:
                 why = _wrong_track_reason(files[0], artist, title, _dur_ms)
                 if not why:
-                    log.info(f"  [Waterfall] {provider} succeeded  '{title}' -> {files[0].name}")
-                    _fill_missing_meta(track, files[0])     # Task 47
-                    _provider_record_success(provider)
-                    return files, provider
+                    _info = format_target.probe(files[0])
+                    if format_target.meets(_info, _target):
+                        log.info(f"  [Waterfall] {provider} succeeded  '{title}' -> {files[0].name}")
+                        if _target != "best":
+                            format_target.note(title, format_target.describe(_info))
+                            files[0] = format_target.convert(files[0], _target, _info)
+                        _fill_missing_meta(track, files[0])     # Task 47
+                        _provider_record_success(provider)
+                        if _fallback:
+                            shutil.rmtree(_fallback[3], ignore_errors=True)
+                        return files, provider
+                    log.info(f"  [Format] {provider} gave {format_target.describe(_info)} for '{title}', "
+                             f"below {format_target.FORMATS[_target]}; trying next source")
+                    _rank = format_target.rank(_info)
+                    if _fallback is None or _rank > _fallback[0]:
+                        if _fallback:
+                            shutil.rmtree(_fallback[3], ignore_errors=True)
+                        _fallback = (_rank, files, provider, provider_tmp, _info)
+                        continue
                 # Task 46: a search miss, not a provider fault — no circuit-breaker hit.
                 log.warning(f"  [Waterfall] {provider} REJECT wrong track for "
                             f"'{artist} - {title}': {why}  ({files[0].name})")
@@ -3102,6 +3166,18 @@ def _download_with_waterfall(
             _provider_record_failure(provider)
 
         shutil.rmtree(provider_tmp, ignore_errors=True)  # mk37: staging
+
+    if _fallback:
+        _, files, provider, provider_tmp, _info = _fallback
+        if format_target.on_miss() == "keep":
+            format_target.note(title, format_target.describe(_info) + " (best available)")
+            _fill_missing_meta(track, files[0])
+            _provider_record_success(provider)
+            return files, provider
+        format_target.note(title, f"skipped, best was {format_target.describe(_info)}")
+        shutil.rmtree(provider_tmp, ignore_errors=True)
+    elif _target != "best":
+        format_target.note(title, "not found")
 
     return [], None
 
@@ -3394,7 +3470,8 @@ def _download_full_album(
             log.warning(f"  [FullAlbum] Failed to fetch TIDAL album: {e}")
             # ── #2 streamrip whole-album fallback ────────────────────────────
             _sr_tmp = pathlib.Path(tempfile.mkdtemp(prefix="album_sr_", dir=temp_root))
-            _sr_files = _try_streamrip_album(
+            # Whole-album streamrip can't honour a chosen format; only used for "best".
+            _sr_files = format_target.current() == "best" and _try_streamrip_album(
                 album_artist, album_name, str(_sr_tmp),
                 getattr(config, "STREAMRIP_ALBUM_TIMEOUT_S", 600),
             )

@@ -5795,3 +5795,51 @@ Baby (Sped Up), Maeta Teen Scene (Acoustic), Sam Wills Kool Aid (Acoustic), Soph
 Tayc Encore la (Speed Up) -- check audio vs name); m4a TRCK write (was FLAC-only, ~25 "not a valid FLAC"
 failures) + m4a trkn read. Also: "Inner Wave - III - 02 American Spirits.flac" is not a valid FLAC (corrupt).
 Step-3 sandbox dry-run started 01:35 (log dryrun_auditor_1019.log, 1 pass): 11237 files.
+
+### cont.84 -- 2026-10-21: step-3 dry-run review (sandbox log dryrun_auditor_1019.log, exit 0, 11h50m)
+SAFETY GATES HOLD: 0 folder deletes/uploads/renames/InvokeVerb; renames + tag pushes all logged
+"[gated: ...=False]". Dedup: 2 would-deletes, both keep the other copy (look right).
+Push lines (6415) are mostly STALE: the run started 01:35 on old code; the sandbox fixes at 04:28
+(id3 version[0]->[1], m4a read via EasyMP4, '14/16'=='14', genre fill-only) were never exercised.
+6257 "id3 v2.2->v2.3" = every mp3 (version[0] bug); 94 m4a all-blank (m4a read bug); 136 track totals.
+Real remainder: genre fills 3967 ('Unknown' 3796, '' 171), top new genres Boom Bap 1019 / Hip-Hop 526 /
+Alt R&B 365 -- spot-check before AUDIT_TAG_WRITES is ever enabled; 92 overwrites of a real genre
+(Nu-Metal 31, Rap/Hip Hop 22) now blocked by the fill-only rule.
+Renames 624 (gated): 242 case-folding, 144 "(Remastered)" stripped, 111 album changes (Deluxe added),
+73 track renumbers incl. 22 playlist-index (>99) + wrong ones (Carti WLR 19->05), 14 artist swaps
+(Alchemist->Curren$y, Kanye->Twista). Essentially none worth doing -> AUDIT_RENAME_FILES stays False.
+NEW FLAWS:
+- walkman_cover_fill: a failed header pull counts as ART-LESS and there is no early stop -> device went
+  away ~04:30, every file then cost the 120s ADB_TIMEOUT -> 9h stall (checked 400 at 04:30, 600 at
+  13:25); 369 art-less is inflated.
+- After the device was gone, later stages scanned 0 files and still exited 0 (covers pass 2, years,
+  fav plan "0/2270"); only desplinter aborts ("no files", exit 1).
+- favorites-plan crashed again with 0xC0000005 (2nd time; succeeded on the next call).
+- Sandbox ran with no AI keys (no .env) -> genre fills came from the non-AI lookup.
+Sandbox-only, NOT in repo: all audit.py gates/fixes, config AUDIT_* flags, cohort_classifier state path.
+
+### 2026-11-01: Walkman-Studio study + plan
+Cloned reference to scratchpad, wrote docs/planning/gui_studio_redesign.md. Provider probe: Qobuz proxy timeout,
+monochrome .tf + qqdl unreachable, monochrome-api.samidy.com root 200 (audio untested). No hi-res source works today.
+
+### 2026-11-01: GUI Studio build (branch gui-studio)
+Sidebar shell, dock, Overview, library pages (snapshot only), format picker. New: src/format_target.py, src/library_index.py,
+tests/test_format_target.py, tests/test_gui_buttons.py, tests/gui_snapshot.py + baseline (112 labels, only Tools toggle removed).
+Decisions: tool buttons plain tk.Button and native canvas scroll (CTk versions cost ~10s startup); window opens maximised because
+ctk scales sizes by DPI. Library "Lossless" page = FLAC by extension; snapshot has no bit depth, so no true Hi-Res page.
+Errors: bash heredoc quoting failed once -> patches via script files; patch asserts caught non-unique anchors before writing.
+CLI dry-run --format hires OK (spotipy 403 -> scrape fallback). Qobuz download path tested with mocks only, no valid login.
+
+### 2026-11-01: live log review (user's scan + deep-clean run, ZX507 connected)
+1. deep-clean "journal not found": cli_runner read src/.dedup_log.json; journal is in state/. Same bug in 7 JSON viewers + restar check in main.py. Fixed.
+2. walkman_dedup._pass_format_dominance B2.1 guard NEVER worked: `plan` undefined, NameError swallowed by except/pass, so it logged
+   "Deferring" then flagged the file anyway. Rich-key track conflicts were deletable. Replaced with per-pair check (e vs keep); 488 kept on this scan,
+   13 Peru.mp3 no longer flagged. Past deep-clean runs may have deleted different recordings; not audited.
+3. SD free space queried dead /storage/sdcard1; now device_inventory._detect_sd_mount().
+Verified live: scan exit 0 (3 candidates), deep-clean dry-run exit 0 (1 protected, 2 listed). No deletions run.
+
+### 2026-11-01: left-out feature port
+Qobuz direct login: 401 "User authentication is required"; not fixable in code, added login panel with token mode, config saved only on success.
+Live on ZX507: refresh 11,841 tracks, playlist backup 36 files, restore dry-run 0 missing, player start 1.0s, synced lyrics, trim 2.0s.
+Bugs caught live: withdraw() hid the window permanently (CTk), lyrics no-op while LYRICS_ENABLED off, FLAC trim stale header, cover versions accepted by waterfall.
+ffprobe broken on this machine (shared library error); ffmpeg and ffplay work.

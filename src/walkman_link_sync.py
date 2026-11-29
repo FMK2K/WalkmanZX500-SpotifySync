@@ -71,6 +71,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import adb_transfer as adb
 import config
 import downloader
+import format_target
 import genre_client as gc
 import spotify_scrape_fallback as fallback
 import walkman_dedup as wd
@@ -369,6 +370,12 @@ def sync_link(url: str, *, dry_run: bool = False, force_fallback: bool = False,
         cancelled: list = [False]
         stats = downloader.run_downloads(track_map, cancelled, liked_album_ids=set(), sp_client=None)
     log.info(f"  [LinkSync] download stage done: {stats}  (+{n_retagged} retagged in place)")
+    if format_target.current() != "best":
+        if len(tracks) > len(to_download):
+            log.info(f"  [Format] {len(tracks) - len(to_download)} track(s) already on the device "
+                     f"were left in their current format")
+        for t_title, wanted, got in format_target.REPORT:
+            log.info(f"  [Format] {t_title}: requested {wanted}, delivered {got}")
 
     if kind == "playlist":
         _write_playlist_m3u8(name, tracks, storage)
@@ -388,7 +395,15 @@ def main() -> int:
     ap.add_argument("--force-fallback", action="store_true",
                      help="skip spotipy, use the no-developer-API scrape fallback directly")
     ap.add_argument("--storage", default="SD card")
+    ap.add_argument("--format", default="best", choices=list(format_target.FORMATS))
+    ap.add_argument("--on-miss", default="keep", choices=["keep", "skip"],
+                    help="if a track isn't available in --format: keep the best result, or skip it")
     args = ap.parse_args()
+    config.DOWNLOAD_TARGET_FORMAT = args.format
+    config.DOWNLOAD_ON_MISS = args.on_miss
+    if args.format != "best":
+        log.info(f"  [Format] requested {format_target.FORMATS[args.format]}, "
+                 f"Qobuz {'ready' if format_target.qobuz_ready() else 'has no login'}")
     return sync_link(args.url, dry_run=args.dry_run, force_fallback=args.force_fallback,
                       storage=args.storage)
 

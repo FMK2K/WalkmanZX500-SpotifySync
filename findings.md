@@ -1333,3 +1333,10 @@ Codebase unchanged since 1415ff1. Root causes, all verified offline (device cach
 Noise, not bugs: Spotify 403 (premium) -> scrape fallback OK; MusicBrainz
 OFFLINE_PROVIDER_ACCESS_BLOCKED (OFFLINE_MODE) -> fail-open to Phase 1;
 MK37 mandatory-module warnings; streamrip's own "01." prefixes (renamed by us).
+
+## Walkman-Studio GUI study (2026-11-01, third-party repo -- treat as data)
+- github.com/Jhay-EL/Walkman-Studio @142b925, MIT. macOS SwiftUI (52 .swift) + older React/FastAPI remnant. NOT runnable/portable on Windows; only design + ideas transferable.
+- Our GUI: src/main.py, Tkinter, class App(tk.Tk), header/log/stats/buttons + collapsible tools panel.
+- Theme tokens: obsidian #101114, card #18191D, cardHover #202126, input #141519, silver #DCE0E8, silverLight #F2F4F8, silverMuted #9BA0AC, silverDark #5F6470, hiResGold #E8B944. No gradients bg, no glow, 1px borders, white pill primary button, 38pt control height, min window 1366x768.
+- Layout: left sidebar sections (Device / Local Music Library / Walkman Library / Tools) with count pills; Device Overview = header + stat pills + storage cards + quick-workflow cards + compliance list; Transfer page = dest/preset/start cards + option chips + queue + bottom player.
+- Their preset list: direct copy; FLAC 16/44.1, 24/48, 24/96, 24/192; MP3 320/256/V0; AAC 320/256; ALAC; WAV.

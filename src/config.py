@@ -967,6 +967,11 @@ FLAC_FIRST_ENABLED: bool = True
 #     streamrip = no Deezer ARL, qqdl/tiddl/tidaldl_url = dead proxies).
 #     Re-enable individually as sources recover (e.g. streamrip once an ARL
 #     is set in ~/AppData/Roaming/streamrip/config.toml).
+# Requested download format (format_target.FORMATS key). Link Sync sets these per
+# run; "best" keeps the normal waterfall. on_miss: "keep" best result or "skip" it.
+DOWNLOAD_TARGET_FORMAT: str = "best"
+DOWNLOAD_ON_MISS: str = "keep"
+
 DOWNLOAD_PROVIDERS: dict[str, bool] = {
     "monochrome":   True,
     "tidaldl":      False,

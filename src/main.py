@@ -86,8 +86,13 @@ except Exception:
 import tkinter as tk
 from tkinter import scrolledtext, messagebox, ttk, simpledialog, filedialog
 
+import customtkinter as ctk
+
 from downloader import run_batch_rebuild
 import config
+import device_media
+import format_target
+import library_index
 
 
 # ---------------------------------------------------------------------------
@@ -187,16 +192,16 @@ except Exception as _import_err:
 # ---------------------------------------------------------------------------
 # Colour palette (dark theme)
 # ---------------------------------------------------------------------------
-BG_MAIN   = "#1a1a2e"
-BG_HEADER = "#16213e"
-BG_DARK   = "#0f0f1a"
-BG_PANEL  = "#12122a"
-BG_BTN    = "#2a2a4a"
+BG_MAIN   = "#101114"
+BG_HEADER = "#18191D"
+BG_DARK   = "#141519"
+BG_PANEL  = "#18191D"
+BG_BTN    = "#202126"
 
-FG_WHITE  = "#eaeaea"
-FG_GREY   = "#888888"
+FG_WHITE  = "#F2F4F8"
+FG_GREY   = "#9BA0AC"
 FG_TEAL   = "#4ecca3"
-FG_AMBER  = "#f0a500"
+FG_AMBER  = "#E8B944"
 FG_RED    = "#e94560"
 FG_BLUE   = "#4e8eca"
 FG_PURPLE = "#a78bfa"
@@ -502,18 +507,51 @@ def _analyse_log(parent, path: pathlib.Path):
 # Main Application
 # ---------------------------------------------------------------------------
 
-class App(tk.Tk):
+BORDER    = "#2B2C31"
+HOVER     = "#2A2B31"
+
+# Sidebar: group -> pages. Library pages read the saved snapshot only.
+NAV = {
+    "Device":    ["Overview", "Connection"],
+    "Library":   ["All Songs", "Albums", "Artists", "Lossless", "Sync & Pipeline",
+                  "Curation Stages", "Duplicates", "Favorites & Playlists", "Completeness"],
+    "Downloads": ["Spotify Link", "Batch Rebuild", "Album Promotion"],
+    "Tools":     ["Genre", "Reports & Logs", "Backup & Restore", "Cache & Maintenance", "Settings"],
+}
+LIBRARY_VIEWS = {
+    "All Songs": (("Title", "Artist", "Album", "Format", "Time"), library_index.songs),
+    "Albums":    (("Album", "Artist", "Tracks", "Format"), library_index.albums),
+    "Artists":   (("Artist", "Albums", "Tracks"), library_index.artists),
+    "Lossless":  (("Title", "Artist", "Album", "Format", "Time"),
+                  lambda rows: library_index.songs(rows, lossless_only=True)),
+}
+# Tool section label text -> the page it lives on.
+SECTION_PAGES = {
+    "Spotify Link Sync": "Spotify Link", "Cache Management": "Cache & Maintenance",
+    "Log Tools": "Reports & Logs", "Device (ADB)": "Connection", "WPD/MTP": "Connection",
+    "ADB over WiFi": "Connection", "LocalSend": "Connection",
+    "Device Maintenance": "Cache & Maintenance", "Duplicate Cleanup": "Duplicates",
+    "Curation Pipeline": "Curation Stages", "Preview & Review": "Reports & Logs",
+    "Genre Graph": "Genre", "Album Completeness": "Completeness",
+    "Favorites / Playlists": "Favorites & Playlists", "JSON Output": "Reports & Logs",
+    "Snapshot Refresh": "Cache & Maintenance", "Genre Cache Inspector": "Genre",
+    "Batch Rebuild": "Batch Rebuild", "Misc": "Cache & Maintenance", "Settings": "Settings",
+    "Feature Toggles": "Settings", "Album Promotion": "Album Promotion",
+}
+
+
+class App(ctk.CTk):
     def __init__(self):
         super().__init__()
         self.title("Walkman Sync Agent  (Rev 14.9.11)")
-        self.minsize(900, 560)
-        self.configure(bg=BG_MAIN)
+        ctk.set_appearance_mode("dark")
+        self.minsize(1000, 620)
+        self.configure(fg_color=BG_MAIN)
         self.resizable(True, True)
 
         self._agent:       WalkmanSyncAgent | None = None
         self._cancel_flag: list[bool]              = [False]
         self._spiral_proc = None   # Popen handle when GUI_SUBPROCESS_PIPELINE runs the pipeline
-        self._tools_visible = tk.BooleanVar(value=False)
 
         # REV 14.2 CRITICAL FIX: start dialog_watcher on app init.
         # The watchdog module has existed since Rev 13 with a complete
@@ -546,103 +584,160 @@ class App(tk.Tk):
             print(f"[main] resource_monitor start failed (non-fatal): {_rme}")
 
         self._build_ui()
+        # After startup: CTk shows the window itself, and fixed sizes overflow at high DPI.
+        self.after(100, lambda: self.state("zoomed"))
 
     # -----------------------------------------------------------------------
     # UI construction
     # -----------------------------------------------------------------------
 
     def _build_ui(self):
-        # ── Outer container (main + tools panel side-by-side) ───────────────
-        self._outer = tk.Frame(self, bg=BG_MAIN)
-        self._outer.pack(expand=True, fill="both")
+        self._pages, self._bodies, self._canvases, self._nav = {}, {}, {}, {}
+        self._page_now = None
+        style = ttk.Style(self)
+        style.theme_use("clam")
+        style.configure("Vertical.TScrollbar", background=BG_BTN, troughcolor=BG_MAIN,
+                        bordercolor=BG_MAIN, lightcolor=BG_BTN, darkcolor=BG_BTN, arrowsize=0)
+        self.bind_all("<MouseWheel>", self._page_wheel, add="+")
+        self._library = library_index.load()
 
-        # ── Left: main working area ──────────────────────────────────────────
-        self._main_col = tk.Frame(self._outer, bg=BG_MAIN)
-        self._main_col.pack(side="left", expand=True, fill="both")
+        self._sidebar = ctk.CTkScrollableFrame(self, width=232, corner_radius=0, fg_color=BG_HEADER,
+                                               scrollbar_button_color=BG_HEADER,
+                                               scrollbar_button_hover_color=BG_BTN)
+        self._sidebar.pack(side="left", fill="y")
+        right = tk.Frame(self, bg=BG_MAIN)
+        right.pack(side="left", expand=True, fill="both")
+        self._build_dock(right)
+        content = tk.Frame(right, bg=BG_MAIN)
+        content.pack(expand=True, fill="both")
 
-        self._build_header(self._main_col)
-        self._build_log(self._main_col)
-        self._build_stats(self._main_col)
-        self._build_buttons(self._main_col)
+        for pages in NAV.values():
+            for name in pages:
+                # Library pages need the Treeview to fill them, so no scroll wrapper.
+                self._pages[name] = self._bodies[name] = tk.Frame(content, bg=BG_MAIN)
+                if name not in LIBRARY_VIEWS:
+                    self._scroll_page(name)
+                    if name != "Overview":
+                        self._page_title(self._bodies[name], name)
+        self._build_sidebar()
+        self._build_overview(self._bodies["Overview"])
+        self._build_pipeline(self._bodies["Sync & Pipeline"])
+        self._build_backup(self._bodies["Backup & Restore"])
+        self._build_tools_panel()
+        self._show_page("Overview")
 
-        # ── Right: collapsible tools panel ───────────────────────────────────
-        self._tools_panel = tk.Frame(self._outer, bg=BG_PANEL, width=280)
-        # Not packed yet — toggled by the Tools button
+    def _scroll_page(self, name):
+        # ponytail: native canvas scroll, one CTkScrollableFrame per page cost seconds of startup
+        box = self._pages[name]
+        canvas = tk.Canvas(box, bg=BG_MAIN, highlightthickness=0)
+        bar = ttk.Scrollbar(box, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y")
+        canvas.pack(side="left", expand=True, fill="both")
+        body = tk.Frame(canvas, bg=BG_MAIN)
+        win = canvas.create_window((0, 0), window=body, anchor="nw")
+        body.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfig(win, width=e.width - 12))
+        self._bodies[name], self._canvases[name] = body, canvas
 
-        self._build_tools_panel(self._tools_panel)
+    def _page_wheel(self, e):
+        canvas = self._canvases.get(self._page_now)
+        if canvas and str(e.widget).startswith(str(canvas)):
+            canvas.yview_scroll(int(-e.delta / 120), "units")
 
-    # ── Header ──────────────────────────────────────────────────────────────
+    def _page_title(self, parent, text):
+        tk.Label(parent, text=text, bg=BG_MAIN, fg=FG_WHITE,
+                 font=("Segoe UI", 18, "bold")).pack(anchor="w", pady=(0, 12))
 
-    def _build_header(self, parent):
-        header = tk.Frame(parent, bg=BG_HEADER, pady=6)
-        header.pack(fill="x")
+    def _card(self, parent, title=None):
+        card = ctk.CTkFrame(parent, fg_color=BG_PANEL, corner_radius=12,
+                            border_width=1, border_color=BORDER)
+        card.pack(fill="x", pady=(0, 14))
+        if title:
+            tk.Label(card, text=title, bg=BG_PANEL, fg=FG_GREY,
+                     font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=14, pady=(12, 6))
+        return card
 
-        # Device status label + detect
-        self._roots_var = tk.StringVar(value="connect device → click Detect")
-        tk.Label(
-            header, textvariable=self._roots_var,
-            bg=BG_HEADER, fg=FG_GREY, font=("Segoe UI", 9),
-        ).pack(side="left", padx=(12, 4))
+    def _button(self, parent, text, cmd, primary=False, colour=FG_WHITE, **kw):
+        return ctk.CTkButton(
+            parent, text=text, command=cmd, height=34, corner_radius=8,
+            fg_color=FG_WHITE if primary else BG_BTN, hover_color="#DCE0E8" if primary else HOVER,
+            text_color=BG_MAIN if primary else colour, text_color_disabled=FG_GREY,
+            font=("Segoe UI", 12, "bold" if primary else "normal"), **kw)
 
-        self._btn_detect = tk.Button(
-            header, text="🔎 Detect",
-            command=self._detect_storage,
-            bg=BG_BTN, fg=FG_GREY, font=("Segoe UI", 9),
-            relief="flat", padx=8, pady=3, cursor="hand2",
-        )
-        self._btn_detect.pack(side="left")
+    # ── Sidebar ─────────────────────────────────────────────────────────────
 
-        # Checkboxes
-        def _chk(text, var, colour=FG_GREY, padx=12):
-            tk.Checkbutton(
-                header, text=text, variable=var,
-                bg=BG_HEADER, fg=colour,
-                selectcolor=BG_MAIN, activebackground=BG_HEADER,
-                font=("Segoe UI", 9),
-            ).pack(side="left", padx=(padx, 0))
+    def _build_sidebar(self):
+        tk.Label(self._sidebar, text="Walkman Sync", bg=BG_HEADER, fg=FG_WHITE,
+                 font=("Segoe UI", 14, "bold")).pack(anchor="w", padx=8, pady=(10, 4))
+        pills = library_index.counts(self._library)
+        for group, pages in NAV.items():
+            tk.Label(self._sidebar, text=group, bg=BG_HEADER, fg=FG_GREY,
+                     font=("Segoe UI", 9, "bold")).pack(anchor="w", padx=8, pady=(10, 2))
+            for name in pages:
+                b = tk.Button(self._sidebar, text=name, anchor="w", relief="flat", borderwidth=0,
+                              bg=BG_HEADER, fg=FG_WHITE, activebackground=HOVER, activeforeground=FG_WHITE,
+                              font=("Segoe UI", 10), padx=10, pady=4, cursor="hand2",
+                              command=lambda n=name: self._show_page(n))
+                b.pack(fill="x", padx=4, pady=1)
+                self._nav[name] = b
+                if pills.get(name):
+                    tk.Label(b, text=f"{pills[name]:,}", bg=BG_BTN, fg=FG_GREY,
+                             font=("Segoe UI", 8, "bold"), padx=6).place(relx=1, x=-8, rely=.5, anchor="e")
 
-        self._audit_var = tk.BooleanVar(value=config.AUDIT_AFTER_SYNC)
-        _chk("Audit after sync", self._audit_var)
+    def _show_page(self, name):
+        if self._page_now:
+            self._pages[self._page_now].pack_forget()
+            self._nav[self._page_now].configure(bg=BG_HEADER)
+        if name in LIBRARY_VIEWS and not self._pages[name].winfo_children():
+            self._build_library_page(name)
+        self._pages[name].pack(expand=True, fill="both", padx=24, pady=(18, 10))
+        self._nav[name].configure(bg=BG_BTN)
+        self._page_now = name
 
-        self._dl_var = tk.BooleanVar(value=config.DOWNLOAD_MISSING)
-        _chk("Download missing", self._dl_var)
+    # ── Bottom dock: current job, stats, cancel, live log ───────────────────
 
-        self._force_audit_var = tk.BooleanVar(value=False)
-        _chk("Force full re-audit", self._force_audit_var, FG_AMBER)
+    def _build_dock(self, parent):
+        dock = ctk.CTkFrame(parent, fg_color=BG_HEADER, corner_radius=14,
+                            border_width=1, border_color=BORDER)
+        dock.pack(side="bottom", fill="x", padx=24, pady=(0, 14))
+        row = tk.Frame(dock, bg=BG_HEADER)
+        row.pack(fill="x", padx=12, pady=(10, 4))
+        self._job_var = tk.StringVar(value="Idle")
+        tk.Label(row, textvariable=self._job_var, bg=BG_HEADER, fg=FG_WHITE,
+                 font=("Segoe UI", 10, "bold")).pack(side="left", padx=(2, 10))
+        self._btn_cancel = ctk.CTkButton(
+            row, text="■  CANCEL", command=self._cancel, width=96, height=30, corner_radius=8,
+            fg_color=FG_RED, hover_color="#B8374C", text_color="white", state="disabled",
+            font=("Segoe UI", 11, "bold"))
+        self._btn_cancel.pack(side="right")
+        self._now_var = tk.StringVar(value="")
+        tk.Label(row, textvariable=self._now_var, bg=BG_HEADER, fg=FG_AMBER,
+                 font=("Segoe UI", 10)).pack(side="left", padx=10)
+        self._button(row, "Clear log", self._clear_log, width=80).pack(side="right", padx=6)
+        self._button(row, "Log", self._toggle_log, width=56).pack(side="right")
+        self._build_stats(dock)
+        self._build_log(dock)
 
-        self._reorg_after_audit_var = tk.BooleanVar(value=False)
-        _chk("Reorganise after audit", self._reorg_after_audit_var, FG_AMBER)
-        # MK10: Post-reorganize audit checkbox
-        self._post_reorg_audit_var = tk.BooleanVar(
-            value=getattr(config, "AUDIT_AFTER_REORG", True)
-        )
-        _chk("Audit after reorganise", self._post_reorg_audit_var, FG_AMBER)
-
-        self._folder_mode_var = tk.BooleanVar(value=config.AUDIT_FOLDER_MODE)
-        _chk("Folder-wise audit", self._folder_mode_var, FG_AMBER)
-
-        self._nuke_audit_var = tk.BooleanVar(value=False)
-        _chk("Nuke audit state", self._nuke_audit_var, FG_RED)
-
-        # Tools toggle — right side
-        tk.Button(
-            header, text="🔧 Tools ▶",
-            command=self._toggle_tools,
-            bg=BG_BTN, fg=FG_ORANGE,
-            font=("Segoe UI", 9, "bold"),
-            relief="flat", padx=10, pady=3, cursor="hand2",
-        ).pack(side="right", padx=12)
-
-    # ── Log ─────────────────────────────────────────────────────────────────
+    def _toggle_log(self):
+        if self._log_box.winfo_ismapped():
+            self._log_box.pack_forget()
+        else:
+            self._log_box.pack(fill="x", padx=12, pady=(0, 12))
 
     def _build_log(self, parent):
-        self._log_area = scrolledtext.ScrolledText(
-            parent, state="disabled",
+        self._log_box = tk.Frame(parent, bg=BG_DARK)
+        self._log_box.pack(fill="x", padx=12, pady=(0, 12))
+        self._log_area = tk.Text(
+            self._log_box, state="disabled", height=9,
             bg=BG_DARK, fg=FG_WHITE,
             font=("Consolas", 9),
             relief="flat", borderwidth=0,
         )
-        self._log_area.pack(expand=True, fill="both", padx=10, pady=(6, 0))
+        bar = ttk.Scrollbar(self._log_box, orient="vertical", command=self._log_area.yview)
+        self._log_area.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y")
+        self._log_area.pack(side="left", expand=True, fill="x")
 
         for tag, colour in [
             ("INFO",     FG_WHITE),
@@ -654,16 +749,14 @@ class App(tk.Tk):
         ]:
             self._log_area.tag_config(tag, foreground=colour)
 
-    # ── Stats ────────────────────────────────────────────────────────────────
-
     def _build_stats(self, parent):
-        stats_outer = tk.Frame(parent, bg=BG_HEADER, pady=4)
-        stats_outer.pack(fill="x", padx=10, pady=(4, 0))
+        stats_outer = tk.Frame(parent, bg=BG_HEADER)
+        stats_outer.pack(fill="x", padx=12, pady=(0, 6))
 
         def _section(label, colour, keys):
             tk.Label(stats_outer, text=label,
                      bg=BG_HEADER, fg=colour,
-                     font=("Segoe UI", 8, "bold")).pack(side="left", padx=(8, 6))
+                     font=("Segoe UI", 8, "bold")).pack(side="left", padx=(2, 6))
             d = {}
             for k in keys:
                 tk.Label(stats_outer, text=f"{k.capitalize()}:",
@@ -673,120 +766,430 @@ class App(tk.Tk):
                 d[k] = var
                 tk.Label(stats_outer, textvariable=var,
                          bg=BG_HEADER, fg=colour,
-                         font=("Segoe UI", 9, "bold"), width=5).pack(side="left")
+                         font=("Segoe UI", 9, "bold"), width=4).pack(side="left")
             return d
 
-        self._sync_stat_vars  = _section("SYNC →",  FG_TEAL,   ["downloaded", "copied", "updated", "skipped", "missing"])
+        self._sync_stat_vars  = _section("SYNC",  FG_TEAL,   ["downloaded", "copied", "updated", "skipped", "missing"])
         tk.Label(stats_outer, text="  |  ", bg=BG_HEADER, fg=FG_GREY).pack(side="left")
-        self._audit_stat_vars = _section("AUDIT →", FG_PURPLE, ["audited", "changed", "skipped", "errors"])
+        self._audit_stat_vars = _section("AUDIT", FG_PURPLE, ["audited", "changed", "skipped", "errors"])
 
-    # ── Buttons ──────────────────────────────────────────────────────────────
+    # ── Overview ────────────────────────────────────────────────────────────
 
-    def _build_buttons(self, parent):
-        btn_frame = tk.Frame(parent, bg=BG_MAIN, pady=10)
-        btn_frame.pack(fill="x")
+    def _build_overview(self, page):
+        top = tk.Frame(page, bg=BG_MAIN)
+        top.pack(fill="x", pady=(0, 14))
+        tk.Label(top, text="Sony Walkman NW-ZX507", bg=BG_MAIN, fg=FG_WHITE,
+                 font=("Segoe UI", 16, "bold")).pack(side="left")
+        tk.Label(top, text=" Hi-Res Audio ", bg=FG_AMBER, fg=BG_MAIN,
+                 font=("Segoe UI", 8, "bold")).pack(side="left", padx=10)
+        self._btn_detect = self._button(top, "🔎 Detect", self._detect_storage, width=96)
+        self._btn_detect.pack(side="right")
+        self._button(top, "Check storage", self._adb_free_space, width=120).pack(side="right", padx=6)
 
-        def _btn(text, cmd, bg, fg=BG_DARK, font_size=11):
-            b = tk.Button(btn_frame, text=text, command=cmd,
-                          bg=bg, fg=fg,
-                          font=("Segoe UI", font_size, "bold"),
-                          relief="flat", padx=18, pady=6, cursor="hand2")
-            b.pack(side="left", padx=6)
+        self._roots_var = tk.StringVar(value="connect device → click Detect")
+        tk.Label(page, textvariable=self._roots_var, bg=BG_MAIN, fg=FG_GREY,
+                 font=("Segoe UI", 10)).pack(anchor="w", pady=(0, 10))
+
+        pills = tk.Frame(page, bg=BG_MAIN)
+        pills.pack(fill="x", pady=(0, 14))
+        for name, n in library_index.counts(self._library).items():
+            label = "Tracks" if name == "All Songs" else name
+            tk.Label(pills, text=f"  {n:,} {label}  ", bg=BG_PANEL, fg=FG_WHITE,
+                     font=("Segoe UI", 10), pady=5).pack(side="left", padx=(0, 8))
+        tk.Label(pills, text=f"from snapshot {library_index.age()}", bg=BG_MAIN, fg=FG_GREY,
+                 font=("Segoe UI", 9)).pack(side="left", padx=4)
+
+        storage = tk.Frame(page, bg=BG_MAIN)
+        storage.pack(fill="x")
+        self._storage_cards = {}
+        for i, name in enumerate(("Internal storage", "SD card")):
+            card = ctk.CTkFrame(storage, fg_color=BG_PANEL, corner_radius=12,
+                                border_width=1, border_color=BORDER)
+            card.pack(side="left", expand=True, fill="both", padx=(0, 14 if i == 0 else 0), pady=(0, 14))
+            tk.Label(card, text=name, bg=BG_PANEL, fg=FG_WHITE,
+                     font=("Segoe UI", 12, "bold")).pack(anchor="w", padx=14, pady=(12, 6))
+            bar = ctk.CTkProgressBar(card, height=8, progress_color="#DCE0E8", fg_color=BG_BTN)
+            bar.set(0)
+            bar.pack(fill="x", padx=14)
+            var = tk.StringVar(value="Click Check storage")
+            tk.Label(card, textvariable=var, bg=BG_PANEL, fg=FG_GREY,
+                     font=("Segoe UI", 10)).pack(anchor="w", padx=14, pady=(6, 12))
+            self._storage_cards[name] = (bar, var)
+
+        flows = tk.Frame(page, bg=BG_MAIN)
+        flows.pack(fill="x")
+        for i, (name, target, desc) in enumerate((
+                ("Sync & Pipeline", "Sync & Pipeline", "Sync, audit, reorganise and curate the library."),
+                ("Spotify Link", "Spotify Link", "Download a track, album or playlist in the format you pick."),
+                ("Browse Library", "All Songs", "Search songs, albums and artists from the saved snapshot."))):
+            card = ctk.CTkFrame(flows, fg_color=BG_PANEL, corner_radius=12,
+                                border_width=1, border_color=BORDER)
+            card.pack(side="left", expand=True, fill="both", padx=(0, 0 if i == 2 else 14))
+            tk.Label(card, text=name, bg=BG_PANEL, fg=FG_WHITE,
+                     font=("Segoe UI", 12, "bold")).pack(anchor="w", padx=14, pady=(12, 2))
+            tk.Label(card, text=desc, bg=BG_PANEL, fg=FG_GREY, wraplength=280, justify="left",
+                     font=("Segoe UI", 10)).pack(anchor="w", padx=14)
+            self._button(card, "Open", lambda t=target: self._show_page(t),
+                         width=72).pack(anchor="w", padx=14, pady=12)
+
+    def _show_storage(self, name, df_output):
+        """Fill a storage card from `df -h` output (Size Used Avail Use% columns)."""
+        try:
+            size, used, avail, pct = df_output.strip().splitlines()[-1].split()[1:5]
+            bar, var = self._storage_cards[name]
+            bar.set(int(pct.rstrip("%")) / 100)
+            var.set(f"{used} used of {size}, {avail} available")
+        except (ValueError, IndexError):
+            self._storage_cards[name][1].set("Could not read storage")
+
+    # ── Sync & Pipeline ─────────────────────────────────────────────────────
+
+    def _build_pipeline(self, page):
+        actions = self._card(page, "RUN")
+
+        def _btn(text, cmd, desc, primary=False):
+            row = tk.Frame(actions, bg=BG_PANEL)
+            row.pack(fill="x", padx=14, pady=3)
+            b = self._button(row, text, cmd, primary=primary, width=220)
+            b.pack(side="left")
+            tk.Label(row, text=desc, bg=BG_PANEL, fg=FG_GREY,
+                     font=("Segoe UI", 10)).pack(side="left", padx=12)
             return b
 
-        self._btn_sync     = _btn("▶  START SYNC",      self._start_sync,         FG_TEAL)
+        self._btn_sync     = _btn("▶  START SYNC",     self._start_sync, "Sync playlists to the Walkman", True)
         # MK10: Full Pipeline button — runs the complete five-stage sequence:
         # dedup cleanup → sync → post-sync audit → reorganize → post-reorg audit
-        self._btn_full     = _btn("⚡  FULL PIPELINE",    self._start_full_pipeline, FG_TEAL)
-        self._btn_download = _btn("⬇  DOWNLOAD ONLY",   self._start_download_only, FG_BLUE)
-        self._btn_audit    = _btn("🔍  AUDIT ONLY",      self._start_audit_only,   FG_PURPLE)
-        self._btn_reorg    = _btn("🔀  REORGANISE",      self._start_reorganize,   FG_AMBER)
+        self._btn_full     = _btn("⚡  FULL PIPELINE",  self._start_full_pipeline,
+                                  "Dedup, sync, audit, reorganise, then audit again")
+        self._btn_download = _btn("⬇  DOWNLOAD ONLY",  self._start_download_only, "Download missing tracks")
+        self._btn_audit    = _btn("🔍  AUDIT ONLY",     self._start_audit_only, "Audit the device library")
+        self._btn_reorg    = _btn("🔀  REORGANISE",     self._start_reorganize, "Reorganise folders on the device")
         # CURATE — catalog-fill (absent albums) → mislabel redownload → de-splinter
         # → deluxe/base folder merge → dedup → fav-upgrade → rebuild favorites/
         # playlists plan + M3U8. Honors the Dry-run checkbox below.
-        self._btn_curate   = _btn("🧹  CURATE LIBRARY",  self._start_curate,       FG_GREEN)
+        self._btn_curate   = _btn("🧹  CURATE LIBRARY", self._start_curate, "Full curation pipeline; honours Dry-run")
+        tk.Frame(actions, bg=BG_PANEL, height=10).pack()
+
+        options = self._card(page, "OPTIONS")
+
+        def _chk(text, var, colour=FG_WHITE):
+            ctk.CTkCheckBox(options, text=text, variable=var, text_color=colour, height=24,
+                            checkbox_width=18, checkbox_height=18, border_color=FG_GREY,
+                            fg_color="#DCE0E8", hover_color=HOVER, checkmark_color=BG_MAIN,
+                            font=("Segoe UI", 12)).pack(anchor="w", padx=14, pady=3)
 
         self._reorg_dryrun_var = tk.BooleanVar(value=True)
-        tk.Checkbutton(
-            btn_frame, text="Dry-run",
-            variable=self._reorg_dryrun_var,
-            bg=BG_MAIN, fg=FG_GREY,
-            selectcolor=BG_MAIN, activebackground=BG_MAIN,
-            font=("Segoe UI", 9),
-        ).pack(side="left", padx=(4, 0))
-
-        self._btn_cancel = tk.Button(
-            btn_frame, text="■  CANCEL",
-            command=self._cancel,
-            bg=FG_RED, fg="white",
-            font=("Segoe UI", 11, "bold"),
-            relief="flat", padx=18, pady=6, cursor="hand2",
-            state="disabled",
+        _chk("Dry-run", self._reorg_dryrun_var)
+        self._audit_var = tk.BooleanVar(value=config.AUDIT_AFTER_SYNC)
+        _chk("Audit after sync", self._audit_var)
+        self._dl_var = tk.BooleanVar(value=config.DOWNLOAD_MISSING)
+        _chk("Download missing", self._dl_var)
+        self._force_audit_var = tk.BooleanVar(value=False)
+        _chk("Force full re-audit", self._force_audit_var, FG_AMBER)
+        self._reorg_after_audit_var = tk.BooleanVar(value=False)
+        _chk("Reorganise after audit", self._reorg_after_audit_var, FG_AMBER)
+        # MK10: Post-reorganize audit checkbox
+        self._post_reorg_audit_var = tk.BooleanVar(
+            value=getattr(config, "AUDIT_AFTER_REORG", True)
         )
-        self._btn_cancel.pack(side="left", padx=6)
+        _chk("Audit after reorganise", self._post_reorg_audit_var, FG_AMBER)
+        self._folder_mode_var = tk.BooleanVar(value=config.AUDIT_FOLDER_MODE)
+        _chk("Folder-wise audit", self._folder_mode_var, FG_AMBER)
+        self._nuke_audit_var = tk.BooleanVar(value=False)
+        _chk("Nuke audit state", self._nuke_audit_var, FG_RED)
+        tk.Frame(options, bg=BG_PANEL, height=8).pack()
 
-        tk.Button(
-            btn_frame, text="Clear log",
-            command=self._clear_log,
-            bg=BG_BTN, fg=FG_GREY,
-            font=("Segoe UI", 9),
-            relief="flat", padx=10, pady=6, cursor="hand2",
-        ).pack(side="right", padx=12)
+    # ── Library browser (snapshot only, never touches the device) ───────────
 
-    # ── Tools panel ──────────────────────────────────────────────────────────
+    def _build_library_page(self, name):
+        page = self._pages[name]
+        columns, view = LIBRARY_VIEWS[name]
+        rows = view(self._library)
 
-    def _build_tools_panel(self, parent):
-        """Build the right-side collapsible tools panel."""
-        parent.pack_propagate(False)
+        style = ttk.Style(self)
+        style.layout("Studio.Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
+        style.configure("Studio.Treeview", background=BG_PANEL, fieldbackground=BG_PANEL,
+                        foreground=FG_WHITE, rowheight=28, borderwidth=0, font=("Segoe UI", 10))
+        style.configure("Studio.Treeview.Heading", background=BG_MAIN, foreground=FG_GREY,
+                        borderwidth=0, font=("Segoe UI", 9, "bold"))
+        style.map("Studio.Treeview", background=[("selected", BG_BTN)])
+        style.map("Studio.Treeview.Heading", background=[("active", BG_BTN)])
 
-        tk.Label(parent, text="🔧  TOOLS",
-                 bg=BG_PANEL, fg=FG_ORANGE,
-                 font=("Segoe UI", 11, "bold")).pack(pady=(10, 4))
+        top = tk.Frame(page, bg=BG_MAIN)
+        top.pack(fill="x", pady=(0, 10))
+        tk.Label(top, text=name, bg=BG_MAIN, fg=FG_WHITE,
+                 font=("Segoe UI", 18, "bold")).pack(side="left")
+        tk.Label(top, text=f"{len(rows):,}, from snapshot {library_index.age()}", bg=BG_MAIN,
+                 fg=FG_GREY, font=("Segoe UI", 10)).pack(side="left", padx=12)
+        search = ctk.CTkEntry(top, width=280, height=34, placeholder_text="Search",
+                              fg_color=BG_DARK, border_color=BORDER)
+        search.pack(side="right")
+        self._button(top, "Reload", lambda: self._reload_library(name), width=72).pack(side="right", padx=6)
+        self._button(top, "Refresh library", self._refresh_library, width=120).pack(side="right")
 
-        tk.Frame(parent, bg=FG_ORANGE, height=1).pack(fill="x", padx=12, pady=2)
+        tracks = "Title" in columns
+        if tracks:
+            actions = tk.Frame(page, bg=BG_MAIN)
+            actions.pack(side="bottom", fill="x", pady=(8, 0))
+            for text, cmd in (("▶  Play", lambda: self._play_selected(tree)),
+                              ("■  Stop", self._stop_playback),
+                              ("Lyrics", lambda: self._lyrics_selected(tree)),
+                              ("Trim...", lambda: self._trim_selected(tree))):
+                self._button(actions, text, cmd, width=90).pack(side="left", padx=(0, 6))
 
-        # Scrollable area
-        canvas = tk.Canvas(parent, bg=BG_PANEL, highlightthickness=0)
-        scrollbar = ttk.Scrollbar(parent, orient="vertical", command=canvas.yview)
-        canvas.configure(yscrollcommand=scrollbar.set)
-        scrollbar.pack(side="right", fill="y")
-        canvas.pack(side="left", expand=True, fill="both")
+        body = tk.Frame(page, bg=BG_MAIN)
+        body.pack(expand=True, fill="both")
+        tree = ttk.Treeview(body, columns=columns, show="headings", style="Studio.Treeview")
+        bar = ttk.Scrollbar(body, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y")
+        tree.pack(side="left", expand=True, fill="both")
 
-        inner = tk.Frame(canvas, bg=BG_PANEL)
-        inner_id = canvas.create_window((0, 0), window=inner, anchor="nw")
+        def fill(_=None):
+            q = search.get().lower()
+            tree.delete(*tree.get_children())
+            for r in rows:
+                if not q or q in " ".join(map(str, r)).lower():
+                    tree.insert("", "end", values=r)
 
-        def _on_frame_configure(e):
-            canvas.configure(scrollregion=canvas.bbox("all"))
-        def _on_canvas_configure(e):
-            canvas.itemconfig(inner_id, width=e.width)
+        def sort_by(i):
+            rows.sort(key=lambda r: r[i] if isinstance(r[i], int) else str(r[i]).lower())
+            fill()
 
-        inner.bind("<Configure>", _on_frame_configure)
-        canvas.bind("<Configure>", _on_canvas_configure)
-        canvas.bind_all("<MouseWheel>", lambda e: canvas.yview_scroll(int(-1*(e.delta/120)), "units"))
+        for i, col in enumerate(columns):
+            short = col in ("Format", "Time", "Tracks", "Albums")
+            tree.heading(col, text=col, anchor="w", command=lambda i=i: sort_by(i))
+            tree.column(col, width=90 if short else 300, stretch=not short, anchor="w")
+        search.bind("<KeyRelease>", fill)
+        if tracks:
+            tree.bind("<Double-1>", lambda e: self._play_selected(tree))
+        fill()
+
+    def _refresh_library(self):
+        self._run_tool_script(["walkman_tree_gen.py"], "Refresh library (read-only device scan)")
+
+    def _reload_library(self, name):
+        self._library = library_index.load()
+        for w in self._pages[name].winfo_children():
+            w.destroy()
+        self._build_library_page(name)
+
+    # ── Player, lyrics, trim (selected track in a song list) ────────────────
+
+    def _selected(self, tree):
+        sel = tree.selection()
+        if not sel:
+            messagebox.showinfo("Select a track", "Select a track first.", parent=self)
+            return None
+        return tree.item(sel[0], "values")
+
+    def _with_local_copy(self, row, then):
+        """Pull the track off the device on a worker thread, then run `then(path)` on the UI thread."""
+        def _run():
+            try:
+                local = device_media.pull(_run_adb, row[5])
+            except Exception as e:
+                self._append_log(f"[Player] {e}", "ERROR")
+                self.after(0, lambda: self._now_var.set(""))
+                return
+            self.after(0, lambda: then(local))
+        self._now_var.set(f"Fetching {row[0]} ...")
+        threading.Thread(target=_run, daemon=True).start()
+
+    def _play_selected(self, tree):
+        row = self._selected(tree)
+        if not row:
+            return
+
+        def start(local):
+            device_media.play(local)
+            self._now_var.set(f"♪ {row[0]} - {row[1]}")
+        self._with_local_copy(row, start)
+
+    def _stop_playback(self):
+        device_media.stop()
+        self._now_var.set("")
+
+    def _lyrics_selected(self, tree):
+        row = self._selected(tree)
+        if not row:
+            return
+
+        def _run():
+            import lyrics_fetch
+            found = lyrics_fetch.fetch_synced_lyrics(row[0], row[1], row[2], force=True)
+            self.after(0, lambda: self._show_lyrics(row, found))
+        threading.Thread(target=_run, daemon=True).start()
+
+    def _show_lyrics(self, row, found):
+        if not found or not found.has_any:
+            messagebox.showinfo("Lyrics", f"No lyrics found for {row[0]}.", parent=self)
+            return
+        win = tk.Toplevel(self, bg=BG_MAIN)
+        win.title(f"Lyrics: {row[0]}")
+        win.geometry("560x640")
+        txt = scrolledtext.ScrolledText(win, bg=BG_DARK, fg=FG_WHITE, font=("Segoe UI", 10), relief="flat")
+        txt.insert("1.0", found.synced or found.plain)
+        txt.configure(state="disabled")
+        txt.pack(expand=True, fill="both", padx=12, pady=12)
+        if found.synced:
+            self._button(win, "Save .lrc to Walkman", lambda: self._save_lrc(row, found.synced, win),
+                         width=170).pack(pady=(0, 12))
+
+    def _save_lrc(self, row, lrc_text, win):
+        target = pathlib.PurePosixPath(row[5]).with_suffix(".lrc").as_posix()
+        if not messagebox.askyesno("Save lyrics", f"Add this file to the Walkman?\n\n{target}", parent=win):
+            return
+
+        def _run():
+            local = device_media.CACHE / "lyrics.lrc"
+            local.parent.mkdir(parents=True, exist_ok=True)
+            local.write_text(lrc_text, encoding="utf-8")
+            rc, _, err = _run_adb("push", str(local), target, timeout=30)
+            self._append_log(f"[Lyrics] saved {target}" if rc == 0 else f"[Lyrics] {err}",
+                             "SUCCESS" if rc == 0 else "ERROR")
+        threading.Thread(target=_run, daemon=True).start()
+
+    def _trim_selected(self, tree):
+        row = self._selected(tree)
+        if not row:
+            return
+        start = simpledialog.askstring("Trim", "Start (e.g. 0:30):", parent=self, initialvalue="0:00")
+        end = start and simpledialog.askstring("Trim", f"End (track is {row[4]}):", parent=self, initialvalue=row[4])
+        if not end:
+            return
+        suffix = pathlib.PurePosixPath(row[5]).suffix
+        dest = filedialog.asksaveasfilename(parent=self, defaultextension=suffix,
+                                            initialfile=f"{row[0]} (trim){suffix}")
+        if not dest:
+            return
+
+        def cut(local):
+            try:
+                device_media.trim(local, dest, device_media.parse_time(start), device_media.parse_time(end))
+                self._append_log(f"[Trim] saved {dest}", "SUCCESS")
+            except (ValueError, RuntimeError) as e:
+                self._append_log(f"[Trim] {e}", "ERROR")
+            self._now_var.set("")
+        self._with_local_copy(row, cut)
+
+    # ── Backup & Restore ────────────────────────────────────────────────────
+
+    def _build_backup(self, page):
+        card = self._card(page, "BACKUP TO THIS PC")
+        self._backup_dest = ctk.CTkEntry(card, height=34, fg_color=BG_DARK, border_color=BORDER,
+                                         placeholder_text="Backup folder")
+        self._backup_dest.pack(fill="x", padx=14, pady=(0, 8))
+        row = tk.Frame(card, bg=BG_PANEL)
+        row.pack(fill="x", padx=14, pady=(0, 12))
+        self._button(row, "Choose folder", self._choose_backup_dest, width=120).pack(side="left")
+        for text, args, label in (
+                ("Back up playlists", ["--scope", "playlists"], "Backup (playlists)"),
+                ("Back up full library", ["--scope", "full"], "Backup (full library)"),
+                ("Restore (dry-run)", ["--restore"], "Restore (dry-run)"),
+                ("Restore (EXECUTE)", ["--restore", "--execute"], "Restore (EXECUTE)")):
+            self._button(row, text, lambda a=args, t=label: self._run_backup(a, t),
+                         width=150).pack(side="left", padx=(6, 0))
+        tk.Label(card, text="Backup skips files already in the folder. Restore only adds files the Walkman "
+                            "is missing; it never overwrites or deletes.",
+                 bg=BG_PANEL, fg=FG_GREY, font=("Segoe UI", 10)).pack(anchor="w", padx=14, pady=(0, 12))
+
+    def _choose_backup_dest(self):
+        folder = filedialog.askdirectory(parent=self)
+        if folder:
+            self._backup_dest.delete(0, "end")
+            self._backup_dest.insert(0, folder)
+
+    def _run_backup(self, args, title):
+        dest = self._backup_dest.get().strip()
+        if not dest:
+            messagebox.showinfo("Backup", "Choose a backup folder first.", parent=self)
+            return
+        self._run_tool_script(["walkman_backup.py", "--dest", dest, *args], title,
+                              confirm="This adds files to the Walkman. Continue?" if "--execute" in args else None)
+
+    # ── Spotify Link controls ───────────────────────────────────────────────
+
+    def _build_link_controls(self, card):
+        self._link_url = ctk.CTkEntry(card, height=34, fg_color=BG_DARK, border_color=BORDER,
+                                      placeholder_text="Paste a Spotify track, album or public playlist link")
+        self._link_url.pack(fill="x", padx=14, pady=(0, 8))
+        row = tk.Frame(card, bg=BG_PANEL)
+        row.pack(fill="x", padx=14, pady=(0, 6))
+        menu = dict(height=34, fg_color=BG_BTN, button_color=BG_BTN, button_hover_color=HOVER,
+                    dropdown_fg_color=BG_PANEL, dropdown_hover_color=HOVER, text_color=FG_WHITE)
+        self._link_format = ctk.CTkOptionMenu(row, values=list(format_target.FORMATS.values()),
+                                              width=230, **menu)
+        self._link_format.pack(side="left")
+        self._link_miss = ctk.CTkOptionMenu(row, values=["If unavailable: keep best", "If unavailable: skip track"],
+                                            width=230, **menu)
+        self._link_miss.pack(side="left", padx=8)
+        ready = format_target.qobuz_ready()
+        tk.Label(card, text="Qobuz login found." if ready else
+                 "No Qobuz login: Hi-Res FLAC and CD FLAC can't be delivered yet.",
+                 bg=BG_PANEL, fg=FG_GREY if ready else FG_AMBER,
+                 font=("Segoe UI", 10)).pack(anchor="w", padx=14, pady=(0, 8))
+        self._qobuz_status = status = card.winfo_children()[-1]
+
+        login = tk.Frame(card, bg=BG_PANEL)
+        login.pack(fill="x", padx=14, pady=(0, 10))
+        entry = dict(height=34, width=230, fg_color=BG_DARK, border_color=BORDER)
+        self._qobuz_user = ctk.CTkEntry(login, placeholder_text="Qobuz email or user ID", **entry)
+        self._qobuz_user.pack(side="left")
+        self._qobuz_secret = ctk.CTkEntry(login, placeholder_text="Password or token", show="•", **entry)
+        self._qobuz_secret.pack(side="left", padx=8)
+        self._qobuz_token = tk.BooleanVar(value=False)
+        ctk.CTkCheckBox(login, text="This is a token", variable=self._qobuz_token, text_color=FG_WHITE,
+                        checkbox_width=18, checkbox_height=18, fg_color="#DCE0E8", hover_color=HOVER,
+                        checkmark_color=BG_MAIN, font=("Segoe UI", 12)).pack(side="left")
+        self._button(login, "Test and save", self._qobuz_save, width=120).pack(side="left", padx=8)
+
+    def _qobuz_save(self):
+        user, secret = self._qobuz_user.get().strip(), self._qobuz_secret.get()
+        if not user or not secret:
+            return
+        self._qobuz_status.configure(text="Checking with Qobuz ...", fg=FG_GREY)
+
+        def _run():
+            ok, msg = format_target.qobuz_login(user, secret, self._qobuz_token.get())
+            self.after(0, lambda: self._qobuz_status.configure(text=msg, fg=FG_GREY if ok else FG_RED))
+            if ok:
+                self.after(0, lambda: self._qobuz_secret.delete(0, "end"))
+        threading.Thread(target=_run, daemon=True).start()
+
+    def _link_args(self) -> list:
+        key = next(k for k, v in format_target.FORMATS.items() if v == self._link_format.get())
+        return ["--format", key, "--on-miss", "skip" if "skip" in self._link_miss.get() else "keep"]
+
+    # ── Tools ───────────────────────────────────────────────────────────────
+
+    def _build_tools_panel(self):
+        """Build every tool section onto its sidebar page (see SECTION_PAGES)."""
+        inner = None
 
         # ── Section builder helpers ──────────────────────────────────────────
         def _section_label(text, colour=FG_ORANGE):
-            tk.Label(inner, text=text,
-                     bg=BG_PANEL, fg=colour,
-                     font=("Segoe UI", 9, "bold")).pack(anchor="w", padx=10, pady=(10, 2))
-            tk.Frame(inner, bg=colour, height=1).pack(fill="x", padx=10, pady=(0, 4))
+            nonlocal inner
+            page = next(p for key, p in SECTION_PAGES.items() if key in text)
+            inner = self._card(self._bodies[page], text)
 
         def _tool_btn(text, cmd, colour=FG_GREY, desc=None):
             row = tk.Frame(inner, bg=BG_PANEL)
-            row.pack(fill="x", padx=8, pady=2)
-            b = tk.Button(row, text=text, command=cmd,
-                          bg=BG_BTN, fg=colour,
-                          font=("Segoe UI", 9),
-                          relief="flat", padx=8, pady=4,
-                          cursor="hand2", anchor="w", width=28)
-            b.pack(fill="x")
+            row.pack(fill="x", padx=14, pady=3)
+            # ponytail: plain tk.Button, 88 CTkButtons cost 13s of startup
+            b = tk.Button(row, text=text, command=cmd, width=42, anchor="w", relief="flat",
+                          bg=BG_BTN, activebackground=HOVER, activeforeground=FG_WHITE,
+                          fg=colour if colour in (FG_RED, FG_AMBER, FG_ORANGE) else FG_WHITE,
+                          font=("Segoe UI", 10), padx=10, pady=5, cursor="hand2", borderwidth=0)
+            b.pack(side="left", anchor="n")
             if desc:
-                tk.Label(row, text=desc, bg=BG_PANEL, fg="#555577",
-                         font=("Segoe UI", 7), wraplength=240, justify="left").pack(anchor="w", padx=4)
+                tk.Label(row, text=desc, bg=BG_PANEL, fg=FG_GREY,
+                         font=("Segoe UI", 9), wraplength=640, justify="left").pack(side="left", padx=12)
             return b
 
         # ── Spotify Link Sync (Task 41) ──────────────────────────────────────
         _section_label("🔗  Spotify Link Sync", FG_TEAL)
+        self._build_link_controls(inner)
 
         _tool_btn("Preview Spotify link (dry-run)",
                   self._link_sync_preview_gui,
@@ -1225,7 +1628,7 @@ class App(tk.Tk):
                        "favorites_playlists_plan.json. Read-only — no device writes.")
 
         _tool_btn("View favorites/playlists plan (favorites_playlists_plan.json)",
-                  lambda: _open_json_viewer(self, "Favorites/Playlists Plan", pathlib.Path("favorites_playlists_plan.json")),
+                  lambda: _open_json_viewer(self, "Favorites/Playlists Plan", config.STATE_DIR / "favorites_playlists_plan.json"),
                   FG_TEAL,
                   desc="Result of the last 'Build favorites/playlists plan' run")
 
@@ -1235,32 +1638,32 @@ class App(tk.Tk):
         _section_label("📄  JSON Output Viewers")
 
         _tool_btn("View last duplicate scan (.dedup_log.json)",
-                  lambda: _open_json_viewer(self, "Last Duplicate Scan", pathlib.Path(".dedup_log.json"), latest_of_list=True),
+                  lambda: _open_json_viewer(self, "Last Duplicate Scan", config.STATE_DIR / ".dedup_log.json", latest_of_list=True),
                   FG_TEAL,
                   desc="Most recent scan-duplicates result — candidates found, by reason")
 
         _tool_btn("View structured dedup plan (.dedup_plan.json)",
-                  lambda: _open_json_viewer(self, "Dedup Plan", pathlib.Path(".dedup_plan.json")),
+                  lambda: _open_json_viewer(self, "Dedup Plan", config.STATE_DIR / ".dedup_plan.json"),
                   FG_TEAL,
                   desc="Categorized/grouped view of the same candidates, written alongside the journal")
 
         _tool_btn("View device snapshot (walkman_snapshot.json)",
-                  lambda: _open_json_viewer(self, "Device Snapshot", pathlib.Path("walkman_snapshot.json")),
+                  lambda: _open_json_viewer(self, "Device Snapshot", config.STATE_DIR / "walkman_snapshot.json"),
                   FG_TEAL,
                   desc="Full on-device file listing from the last COM/MTP scan (can be large)")
 
         _tool_btn("View album completeness report (completeness_report.json)",
-                  lambda: _open_json_viewer(self, "Album Completeness Report", pathlib.Path("completeness_report.json")),
+                  lambda: _open_json_viewer(self, "Album Completeness Report", config.STATE_DIR / "completeness_report.json"),
                   FG_TEAL,
                   desc="Result of the last 'Check album completeness' run — incomplete albums and their missing tracks")
 
         _tool_btn("View deep-clean progress (.deep_clean_progress.json)",
-                  lambda: _open_json_viewer(self, "Deep-Clean Progress", pathlib.Path(".deep_clean_progress.json")),
+                  lambda: _open_json_viewer(self, "Deep-Clean Progress", config.STATE_DIR / ".deep_clean_progress.json"),
                   FG_TEAL,
                   desc="Which files deep-clean has already processed — done list + deferred/hung albums")
 
         _tool_btn("View tag snapshot (walkman_tag_snapshot.json)",
-                  lambda: _open_json_viewer(self, "Tag Snapshot", pathlib.Path("walkman_tag_snapshot.json")),
+                  lambda: _open_json_viewer(self, "Tag Snapshot", config.STATE_DIR / "walkman_tag_snapshot.json"),
                   FG_TEAL,
                   desc="Real embedded tags read from the device — what the ZX500 player actually sees, keyed by device path")
 
@@ -1352,7 +1755,7 @@ class App(tk.Tk):
 
         def _config_toggle(text, flag_name, desc=None):
             row = tk.Frame(inner, bg=BG_PANEL)
-            row.pack(fill="x", padx=8, pady=2)
+            row.pack(fill="x", padx=14, pady=3)
             var = tk.BooleanVar(value=bool(getattr(config, flag_name, False)))
             cb = tk.Checkbutton(
                 row, text=text, variable=var,
@@ -1363,8 +1766,8 @@ class App(tk.Tk):
             )
             cb.pack(fill="x")
             if desc:
-                tk.Label(row, text=desc, bg=BG_PANEL, fg="#555577",
-                         font=("Segoe UI", 7), wraplength=240, justify="left").pack(anchor="w", padx=4)
+                tk.Label(row, text=desc, bg=BG_PANEL, fg=FG_GREY,
+                         font=("Segoe UI", 9), wraplength=820, justify="left").pack(anchor="w", padx=4)
             return cb
 
         _config_toggle("OFFLINE_MODE", "OFFLINE_MODE",
@@ -1427,18 +1830,6 @@ class App(tk.Tk):
                   FG_GREY,
                   desc="Reverses relocations from the last execute (deletes cannot be undone). "
                        "Reads walkman_promote_rollback.json — the journal written before the execute.")
-
-    # -----------------------------------------------------------------------
-    # Tools panel toggle
-    # -----------------------------------------------------------------------
-
-    def _toggle_tools(self):
-        if self._tools_visible.get():
-            self._tools_panel.pack_forget()
-            self._tools_visible.set(False)
-        else:
-            self._tools_panel.pack(side="right", fill="y", before=self._main_col)
-            self._tools_visible.set(True)
 
     # -----------------------------------------------------------------------
     # Device detection
@@ -1612,7 +2003,7 @@ class App(tk.Tk):
             self._kill_spiral_proc()
         except Exception:
             pass
-        self._btn_cancel.config(state="disabled", text="Cancelling ...")
+        self._btn_cancel.configure(state="disabled", text="Cancelling ...")
 
     # -----------------------------------------------------------------------
     # Cache management tools
@@ -1938,7 +2329,9 @@ class App(tk.Tk):
         def _run():
             self._append_log("[ADB] Querying device free space...", "INFO")
             rc, out, err = _run_adb("shell", "df", "-h", "/storage/emulated/0", timeout=15)
-            rc2, out2, err2 = _run_adb("shell", "df", "-h", "/storage/sdcard1", timeout=15)
+            import device_inventory
+            sd_mount = device_inventory._detect_sd_mount() or "/storage/4A21-0000"
+            rc2, out2, err2 = _run_adb("shell", "df", "-h", sd_mount, timeout=15)
             result = []
             if rc == 0:
                 result.append("Internal storage:\n" + out)
@@ -1948,6 +2341,10 @@ class App(tk.Tk):
                 result.append(err or "Could not query free space — is ADB connected?")
             msg = "\n".join(result)
             self._append_log(f"[ADB] Free space:\n{msg}", "INFO")
+            if rc == 0:
+                self.after(0, lambda: self._show_storage("Internal storage", out))
+            if rc2 == 0:
+                self.after(0, lambda: self._show_storage("SD card", out2))
             self.after(0, lambda: messagebox.showinfo("Device free space", msg))
 
         threading.Thread(target=_run, daemon=True).start()
@@ -2285,6 +2682,9 @@ class App(tk.Tk):
         self._run_cli_mode(["run-tool", *tool_args], title, confirm_msg=confirm)
 
     def _ask_spotify_link(self) -> str | None:
+        url = self._link_url.get().strip()
+        if url:
+            return url
         url = simpledialog.askstring(
             "Sync Spotify Link",
             "Paste a Spotify track / album / public playlist link:\n"
@@ -2297,7 +2697,7 @@ class App(tk.Tk):
         url = self._ask_spotify_link()
         if not url:
             return
-        self._run_tool_script(["walkman_link_sync.py", "--url", url, "--dry-run"],
+        self._run_tool_script(["walkman_link_sync.py", "--url", url, "--dry-run", *self._link_args()],
                                "Spotify Link Sync (dry-run)")
 
     def _link_sync_execute_gui(self):
@@ -2305,7 +2705,7 @@ class App(tk.Tk):
         if not url:
             return
         self._run_tool_script(
-            ["walkman_link_sync.py", "--url", url],
+            ["walkman_link_sync.py", "--url", url, *self._link_args()],
             "Spotify Link Sync (EXECUTE)",
             confirm="This downloads and transfers this link's tracks to the Walkman "
                     "(uses your Spotify login first, falls back to a no-API scraper if "
@@ -2315,7 +2715,7 @@ class App(tk.Tk):
         )
 
     def _restar_favorites_gui(self):
-        if not pathlib.Path("restar_merged.json").exists():
+        if not (config.STATE_DIR / "restar_merged.json").exists():
             messagebox.showwarning("Re-star favourites",
                                    "restar_merged.json not found — nothing queued.")
             return
@@ -4466,15 +4866,16 @@ class App(tk.Tk):
     # -----------------------------------------------------------------------
 
     def _done(self):
-        self._btn_sync.config(state="normal",     text="▶  START SYNC")
-        self._btn_full.config(state="normal",     text="⚡  FULL PIPELINE")
-        self._btn_download.config(state="normal", text="⬇  DOWNLOAD ONLY")
-        self._btn_audit.config(state="normal",    text="🔍  AUDIT ONLY")
-        self._btn_reorg.config(state="normal",    text="🔀  REORGANISE")
+        self._btn_sync.configure(state="normal",     text="▶  START SYNC")
+        self._btn_full.configure(state="normal",     text="⚡  FULL PIPELINE")
+        self._btn_download.configure(state="normal", text="⬇  DOWNLOAD ONLY")
+        self._btn_audit.configure(state="normal",    text="🔍  AUDIT ONLY")
+        self._btn_reorg.configure(state="normal",    text="🔀  REORGANISE")
         if hasattr(self, "_btn_curate"):
-            self._btn_curate.config(state="normal", text="🧹  CURATE LIBRARY")
-        self._btn_cancel.config(state="disabled", text="■  CANCEL")
-        self._btn_detect.config(state="normal")
+            self._btn_curate.configure(state="normal", text="🧹  CURATE LIBRARY")
+        self._btn_cancel.configure(state="disabled", text="■  CANCEL")
+        self._btn_detect.configure(state="normal")
+        self._job_var.set("Idle")
         self._agent = None
         self._inventory_zero_halt = False  # MK15-R0: set True when inventory preload = 0
 
@@ -4483,15 +4884,16 @@ class App(tk.Tk):
 
 
     def _set_buttons_running(self):
-        self._btn_sync.config(state="disabled",     text="⏳  RUNNING ...")
-        self._btn_full.config(state="disabled")
-        self._btn_download.config(state="disabled")
-        self._btn_audit.config(state="disabled")
-        self._btn_reorg.config(state="disabled")
+        self._btn_sync.configure(state="disabled",     text="⏳  RUNNING ...")
+        self._btn_full.configure(state="disabled")
+        self._btn_download.configure(state="disabled")
+        self._btn_audit.configure(state="disabled")
+        self._btn_reorg.configure(state="disabled")
         if hasattr(self, "_btn_curate"):
-            self._btn_curate.config(state="disabled")
-        self._btn_cancel.config(state="normal")
-        self._btn_detect.config(state="disabled")
+            self._btn_curate.configure(state="disabled")
+        self._btn_cancel.configure(state="normal")
+        self._btn_detect.configure(state="disabled")
+        self._job_var.set("Running ...")
 
     # -----------------------------------------------------------------------
     # Stats helpers
