@@ -36,9 +36,8 @@ So `main` currently holds untested work.
       none of the 112 baseline labels is missing** (`tests/gui_button_baseline.json`; the comparison's "88" counted
       tool buttons only).
 - **Done when:** the test comparison is recorded and no button is lost. **PHASE 0 DONE (2026-11-29).**
-- **Incident during Phase 0:** the real `state/` was wiped (see `progress.md`). Phase 1 and later work that
-  reads journals or plans in `state/` must assume they are gone unless the user restores them from Previous
-  Versions.
+- **Incident during Phase 0:** the real `state/` was wiped, then fully recovered the same day from a Windows
+  shadow copy (see `progress.md`). Nothing was lost; a zip backup is in `archive/state_backups/`.
 
 ## Phase 1 — Pay down our own debt (the flaw no feature will fix)
 
