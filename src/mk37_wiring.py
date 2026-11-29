@@ -254,11 +254,8 @@ def audit_dependency_graph() -> DependencyAuditReport:
     """
     mandatory_names = [
         "mk15_halt_gate", "mk15_idempotency", "mk34_invariants",
-        "mk35_capability", "mk35_trust",
     ]
-    optional_names = [
-        "mk36_trust_graph", "mk36_capability_store", "mk36_lifecycle",
-    ]
+    optional_names: List[str] = []
 
     mandatory: Dict[str, bool] = {}
     for name in mandatory_names:
@@ -349,35 +346,11 @@ def audit_dependency_graph() -> DependencyAuditReport:
         log.warning(f"  [MK37.1-3] guard installation raised (continuing): {_e}")
 
     # MK37.1-4: crash recovery reconciliation. Idempotent; reverts orphan
-    # capabilities + marks interrupted lifecycles FAILED.
+    # purges stale idempotency records.
     try:
         reconcile_crash_state()
     except Exception as _e:
         log.warning(f"  [MK37.1-4] reconciliation raised (continuing): {_e}")
-
-    # MK37.2-5: install ResourceMonitor → capability-renewal coupling. No-op
-    # if resource_monitor is not present or has no hook surface. MK37.2-1's
-    # transfer-path renewal remains the primary defense; this is additive.
-    try:
-        from mk37_2_resource_coupling import install_resource_capability_coupling
-        install_resource_capability_coupling()
-    except ImportError:
-        pass
-    except Exception as _e:
-        log.debug(f"  [MK37.2-5] coupling install raised (continuing): {_e}")
-
-    # MK38.1: install SHA-256 cryptographic dominance override on
-    # mk35_trust.verify_with_quorum. Closes LOG_9_5_26 100% transfer
-    # rejection regression where sha256=STRONG was being overridden by
-    # degraded size_mtime/existence signals (3,830 / 3,876 cases).
-    # Idempotent; no-op if mk35_trust unavailable.
-    try:
-        from mk38_1_quorum_dominance import patch_verify_with_quorum
-        patch_verify_with_quorum()
-    except ImportError:
-        pass
-    except Exception as _e:
-        log.warning(f"  [MK38.1] dominance install raised (continuing): {_e}")
 
     # MK39-A1 / Council mandate: install the mutagen boundary gate so EVERY
     # tag write must pass through the MK39-A1 mediator's mediated_operation()
@@ -555,71 +528,6 @@ def enforce_observation_halt(
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# S2 — MK34 Executor Adoption (board ticket P0-2)
-# ═══════════════════════════════════════════════════════════════════════════
-
-_PASS_CAPABILITY: Optional[Any] = None
-_PASS_LOCK = threading.RLock()
-
-
-def begin_sync_pass(*, scope: str = "*", ttl_seconds: float = 7200.0) -> Optional[Any]:
-    """
-    Issue a pass-wide capability. All transfers in the pass reuse it
-    (consume=False) so single-use enforcement doesn't fire after the first
-    transfer. end_sync_pass() does the final revocation.
-    """
-    global _PASS_CAPABILITY
-    try:
-        from mk35_capability import (
-            grant_capability, _get_grant_key_for_invariant_gate,
-            revoke_all_capabilities,
-        )
-    except ImportError:
-        log.warning("  [MK37/S2] mk35_capability not installed; running unprotected")
-        return None
-
-    with _PASS_LOCK:
-        if _PASS_CAPABILITY is not None:
-            revoke_all_capabilities("pass_restart")
-            _bump("capability_revokes")
-
-        cap = grant_capability(
-            grant_key=_get_grant_key_for_invariant_gate(),
-            scope=scope,
-            granted_by_invariant="mk37_wiring.begin_sync_pass",
-            ttl_seconds=ttl_seconds,
-        )
-        _PASS_CAPABILITY = cap
-
-    _bump("capability_grants")
-    log.info(
-        f"  [MK37/S2] PASS_CAPABILITY_ISSUED token={cap.token_id[:8]} "
-        f"scope={scope} ttl={ttl_seconds:.0f}s"
-    )
-    return cap
-
-
-def end_sync_pass() -> None:
-    """Revoke the active pass capability."""
-    global _PASS_CAPABILITY
-    try:
-        from mk35_capability import revoke_all_capabilities
-        n = revoke_all_capabilities("pass_complete")
-        _bump("capability_revokes", n)
-        log.info(f"  [MK37/S2] PASS_CAPABILITY_REVOKED count={n}")
-    except ImportError:
-        pass
-    finally:
-        with _PASS_LOCK:
-            _PASS_CAPABILITY = None
-
-
-def get_pass_capability() -> Optional[Any]:
-    with _PASS_LOCK:
-        return _PASS_CAPABILITY
-
-
-# ═══════════════════════════════════════════════════════════════════════════
 # MK37.1-3 — Mandatory Wrapper Assertions (board cherry-pick #3)
 # ═══════════════════════════════════════════════════════════════════════════
 # Discipline → Structural. When a developer adds a NEW mutation site that
@@ -775,6 +683,45 @@ def _install_primitive_guards() -> None:
         pass
 
 
+def _verify_on_device(source_local_path: str, device_relpath: str, *,
+                      storage_name: Optional[str] = None, device_root: Optional[str] = None,
+                      expected_hash: Optional[str] = None,
+                      expected_size: Optional[int] = None) -> str:
+    """Check a pushed file: same size, and same SHA-256 when the device can compute it.
+
+    Returns "SHA256" or "SIZE" (verified), else "ABSENT", "MISMATCH" or "ERROR".
+    The path is resolved on the storage the file was copied to, not a fixed SD root.
+    """
+    import hashlib
+    import adb_transfer as _adb
+    try:
+        rel = device_relpath[len("SD card/"):] if device_relpath.startswith("SD card/") else device_relpath
+        root = device_root or _adb._get_storage_path(storage_name or "SD card")
+        path = _adb._shell_quote(f"{root}/{rel}")
+        out = _adb._adb_cmd(["shell", "sh", "-c",
+                             f"stat -c %s {path} && (sha256sum -b {path} 2>/dev/null || echo NOSHA)"],
+                            check=False) or ""
+        lines = out.split()
+        if not lines or not lines[0].isdigit():
+            return "ABSENT"
+        src_size = expected_size or Path(source_local_path).stat().st_size
+        if int(lines[0]) != src_size or src_size == 0:
+            return "MISMATCH"
+        dev_hash = lines[1] if len(lines) > 1 and len(lines[1]) == 64 else None
+        if not dev_hash:
+            return "SIZE"
+        if not expected_hash:
+            h = hashlib.sha256()
+            with open(source_local_path, "rb") as fh:
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    h.update(chunk)
+            expected_hash = h.hexdigest()
+        return "SHA256" if dev_hash == expected_hash else "MISMATCH"
+    except Exception as e:
+        log.warning(f"  [MK37/S2] verify raised: {type(e).__name__}: {e}")
+        return "ERROR"
+
+
 def transfer_via_legacy_with_quorum(
     legacy_transfer_fn: Callable,
     *legacy_args,
@@ -783,180 +730,52 @@ def transfer_via_legacy_with_quorum(
     expected_hash: Optional[str] = None,
     expected_size: Optional[int] = None,
     adb_path: str = "adb",
-    device_root: str = "/storage/4A21-0000",
+    device_root: Optional[str] = None,
     **legacy_kwargs,
 ) -> Dict[str, Any]:
     """
-    Wraps a legacy transport callable with capability check + post-transfer
-    quorum verification + 4-event lifecycle audit.
+    Run a transport callable, then verify the pushed file on the device (size + SHA-256, see
+    _verify_on_device). The name is kept for its callers; there is no multi-verifier quorum any more.
 
-    Marker on success: TRANSFER_QUORUM_VERIFIED
-    Marker on failure: TRANSFER_QUORUM_FAILED
-
-    Returns a result dict with 'accepted', 'completed', 'transport_used',
-    'reason', 'effective_tier'.
+    Returns a result dict with 'accepted', 'completed', 'transport_used', 'reason', 'effective_tier'.
     """
-    if not is_transfer_quorum_enabled():
-        # Bypass: just call the legacy function directly
-        try:
-            r = legacy_transfer_fn(*legacy_args, **legacy_kwargs)
-            return {"accepted": r is not False, "completed": r is not False,
-                    "transport_used": "legacy_bypass", "reason": "quorum_disabled",
-                    "effective_tier": "BYPASS"}
-        except Exception as e:
-            return {"accepted": False, "completed": False,
-                    "transport_used": "legacy_bypass_error",
-                    "reason": f"{type(e).__name__}: {e}",
-                    "effective_tier": "UNTRUSTED"}
-
-    started = time.time()
-
-    # MK37.2-1: PROACTIVE RENEWAL — re-issue the pass capability if its
-    # remaining lifetime is below threshold, BEFORE the require_capability
-    # check fires. Closes LOG_8_5_26 cascade where token=7d7e8348 expired
-    # 3,116s before the first transfer attempt because Phase 1.5+2
-    # enrichment + Stage 0.5 ingest consumed the entire TTL window before
-    # any destructive op fired.
-    #
-    # Renewal goes through begin_sync_pass() which routes through the
-    # _GRANT_KEY invariant — security model preserved. We renew BEFORE
-    # the capability check, never AFTER a rejection, so rejections remain
-    # meaningful out-of-band signals.
-    try:
-        from mk37_2_renewal import renew_pass_capability_if_stale
-        renew_pass_capability_if_stale(min_remaining_s=300.0,
-                                        reason="staleness_check")
-    except ImportError:
-        pass
-    except Exception as _e_renewal:
-        log.warning(f"  [MK37.2-1] renewal probe failed (continuing): {_e_renewal}")
-
-    cap = get_pass_capability()
-
-    # Capability check (non-consuming — capability is reused across pass)
-    if cap is not None:
-        try:
-            from mk35_capability import require_capability
-            require_capability(
-                cap, operation="transfer",
-                path=device_relpath or "*",
-                consume=False,
-            )
-        except ImportError:
-            pass
-        except Exception as e:
-            _bump("capability_rejections")
-            log.error(f"  [MK37/S2] CAPABILITY_REJECTED: {e}")
-            return {"accepted": False, "completed": False,
-                    "transport_used": "rejected_no_capability",
-                    "reason": f"capability_failure: {type(e).__name__}: {e}",
-                    "effective_tier": "UNTRUSTED"}
-
-    # Lifecycle tracker
-    tracker = None
-    try:
-        from mk36_lifecycle import LifecycleTracker, persist_lifecycle_events
-        tracker = LifecycleTracker(path=device_relpath or "<unknown>")
-        tracker.emit_pre(
-            capability_token=cap.token_id if cap else None,
-            source_hash=expected_hash,
-        )
-    except ImportError:
-        pass
-
-    # Legacy transfer
     transport_name = getattr(legacy_transfer_fn, "__name__", "legacy_transfer")
-    transfer_succeeded = False
     transfer_error: Optional[str] = None
     try:
         # MK37.1-3: announce transfer_pass context so guarded primitives accept the call
         with _push_context("transfer_pass", device_relpath or "*"):
-            legacy_result = legacy_transfer_fn(*legacy_args, **legacy_kwargs)
-        transfer_succeeded = legacy_result is not False
+            transfer_succeeded = legacy_transfer_fn(*legacy_args, **legacy_kwargs) is not False
     except Exception as e:
         transfer_error = f"{type(e).__name__}: {e}"
         transfer_succeeded = False
 
-    if tracker:
-        tracker.emit_accepted(
-            transport=transport_name,
-            success=transfer_succeeded,
-            reason=transfer_error,
-        )
-
     if not transfer_succeeded:
         _bump("transfer_quorum_failures")
-        if tracker:
-            tracker.emit_committed(
-                success=False, transport_used=transport_name,
-                failure_reason=transfer_error,
-                elapsed_s=time.time() - started,
-            )
-            try: persist_lifecycle_events(tracker.events)
-            except Exception: pass
-        return {
-            "accepted": False, "completed": False,
-            "transport_used": transport_name,
-            "reason": transfer_error or "transport_failed",
-            "effective_tier": "UNTRUSTED",
-        }
+        return {"accepted": False, "completed": False, "transport_used": transport_name,
+                "reason": transfer_error or "transport_failed", "effective_tier": "UNTRUSTED"}
 
-    # Quorum verification (the actual structural check)
-    completed = False
-    effective_tier = "UNKNOWN"
-    quorum_dict: Optional[dict] = None
-    if source_local_path and device_relpath:
-        try:
-            from mk35_trust import verify_with_quorum, TrustTier
-            qo = verify_with_quorum(
-                source_local_path=source_local_path,
-                device_relpath=device_relpath,
-                expected_hash=expected_hash,
-                expected_size=expected_size,
-                adb_path=adb_path,
-                device_root=device_root,
-            )
-            completed = qo.quorum_reached
-            effective_tier = qo.effective_tier.name
-            quorum_dict = qo.to_dict()
-        except ImportError:
-            completed = True
-            effective_tier = "LEGACY_NO_QUORUM"
-        except Exception as e:
-            log.warning(f"  [MK37/S2] quorum check raised: {e}")
-            completed = transfer_succeeded
-            effective_tier = "QUORUM_ERROR"
-    else:
-        completed = transfer_succeeded
+    if not is_transfer_quorum_enabled():
+        effective_tier = "BYPASS"
+    elif not (source_local_path and device_relpath):
         effective_tier = "NO_QUORUM_INPUT"
+    else:
+        effective_tier = _verify_on_device(
+            str(source_local_path), device_relpath,
+            storage_name=legacy_kwargs.get("storage_name"), device_root=device_root,
+            expected_hash=expected_hash, expected_size=expected_size,
+        )
+    completed = effective_tier in ("SHA256", "SIZE", "BYPASS", "NO_QUORUM_INPUT")
 
     if completed:
         _bump("transfer_quorum_verified")
-        log.debug(f"  [MK37/S2] TRANSFER_QUORUM_VERIFIED tier={effective_tier}")
     else:
         _bump("transfer_quorum_failures")
-        log.warning(
-            f"  [MK37/S2] TRANSFER_QUORUM_FAILED path={device_relpath!r} "
-            f"tier={effective_tier}"
-        )
-
-    if tracker:
-        tracker.emit_verified(quorum_outcome=quorum_dict)
-        tracker.emit_committed(
-            success=completed,
-            transport_used=f"{transport_name}+quorum:{effective_tier}",
-            failure_reason=None if completed else "quorum_failed",
-            elapsed_s=time.time() - started,
-        )
-        try: persist_lifecycle_events(tracker.events)
-        except Exception: pass
-
-    _bump("transfers_via_executor")
+        log.warning(f"  [MK37/S2] TRANSFER_VERIFY_FAILED path={device_relpath!r} result={effective_tier}")
     return {
-        "accepted":       transfer_succeeded,
+        "accepted":       True,
         "completed":      completed,
-        "transport_used": f"{transport_name}+quorum:{effective_tier}",
-        "reason":         "completed" if completed else "quorum_failed",
+        "transport_used": f"{transport_name}+verify:{effective_tier}",
+        "reason":         "completed" if completed else "verify_failed",
         "effective_tier": effective_tier,
     }
 
@@ -1409,180 +1228,45 @@ def is_provider_available(name: str) -> bool:
 # ═══════════════════════════════════════════════════════════════════════════
 # MK37.1-4 — Crash Recovery Capability Reconciliation (board cherry-pick #4)
 # ═══════════════════════════════════════════════════════════════════════════
-# When a sync run terminates abnormally (SIGKILL, OOM, kernel panic), it
-# leaves stranded state:
-#   - capabilities issued but never revoked (mk36_capability_store SQLite)
-#   - lifecycle entries with PRE_TRANSFER but no TRANSFER_COMMITTED (mk34_audit.jsonl)
-#   - idempotency records that may or may not correspond to completed ops
-# Without reconciliation, the next run can:
-#   - reuse a stale capability from a half-completed prior pass,
-#   - re-attempt transfers that succeeded but weren't committed in the journal,
-#   - skip transfers it thinks already happened.
-# This function runs at startup, idempotent, idempotent-replayable.
+# Runs once at startup: drops idempotency records older than the cutoff so the log doesn't grow forever.
 
 _CRASH_RECOVERY_DONE = False
 
 
-def reconcile_crash_state(
-    *,
-    capability_max_age_seconds: float = 86400.0,   # 24h
-    idempotency_max_age_days:    int   = 7,
-) -> Dict[str, int]:
+def reconcile_crash_state(*, idempotency_max_age_days: int = 7) -> Dict[str, int]:
     """
-    Board MK37.1-4: deterministic startup reconciliation.
-
-    Returns dict with counts:
-      capabilities_revoked, lifecycles_failed, idempotency_purged
-
-    Idempotent — safe to re-run; takes a no-op fast path if recently done.
+    Board MK37.1-4: startup cleanup. Purges idempotency records older than the cutoff.
+    Returns {"idempotency_purged": n}; takes a no-op fast path ({"skipped": 1}) once done.
     """
     global _CRASH_RECOVERY_DONE
     if _CRASH_RECOVERY_DONE:
-        return {"capabilities_revoked": 0, "lifecycles_failed": 0,
-                "idempotency_purged": 0, "skipped": 1}
+        return {"idempotency_purged": 0, "skipped": 1}
 
-    counts = {"capabilities_revoked": 0, "lifecycles_failed": 0,
-              "idempotency_purged": 0}
-    now = time.time()
-
-    # 1. Revoke orphan capabilities older than the cutoff
+    counts = {"idempotency_purged": 0}
     try:
-        from pathlib import Path as _Path
-        import sqlite3
-        cap_db = (_Path(__file__).resolve().parent.parent / "state" / ".mk36_capabilities.db")
-        if cap_db.exists():
-            with sqlite3.connect(str(cap_db)) as conn:
-                cur = conn.cursor()
-                # Tolerate either schema (capabilities or capability_grants table)
-                tables = [r[0] for r in cur.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table'"
-                )]
-                target_table = None
-                for t in ("capabilities", "capability_grants", "grants"):
-                    if t in tables:
-                        target_table = t
-                        break
-                if target_table:
-                    # Find columns for issued_at + state
-                    cols = [r[1] for r in cur.execute(
-                        f"PRAGMA table_info({target_table})"
-                    )]
-                    issued_col = None
-                    for c in ("issued_at", "created_at", "granted_at",
-                                "timestamp"):
-                        if c in cols:
-                            issued_col = c
-                            break
-                    state_col = "state" if "state" in cols else (
-                        "status" if "status" in cols else None
-                    )
-                    if issued_col and state_col:
-                        cutoff = now - capability_max_age_seconds
-                        n = cur.execute(
-                            f"UPDATE {target_table} SET {state_col}='revoked' "
-                            f"WHERE {state_col} != 'revoked' "
-                            f"AND {issued_col} < ?",
-                            (cutoff,),
-                        ).rowcount
-                        conn.commit()
-                        counts["capabilities_revoked"] = n
-                        if n > 0:
-                            log.info(
-                                f"  [MK37.1-4] CRASH_RECOVERY_CAPABILITIES_REVOKED "
-                                f"count={n} age_cutoff_s={capability_max_age_seconds}"
-                            )
-    except Exception as e:
-        log.debug(f"  [MK37.1-4] capability reconcile skipped: {e}")
-
-    # 2. Mark interrupted lifecycles FAILED
-    try:
-        from pathlib import Path as _Path
         import json as _json
-        audit_log = (_Path(__file__).resolve().parent.parent / "state" / ".mk34_audit.jsonl")
-        if audit_log.exists():
-            # Collect lifecycle_ids with PRE_TRANSFER but no TRANSFER_COMMITTED
-            pre_only = set()
-            committed = set()
-            try:
-                with open(audit_log, encoding="utf-8") as fh:
-                    for line in fh:
-                        line = line.strip()
-                        if not line:
-                            continue
-                        try:
-                            rec = _json.loads(line)
-                        except Exception:
-                            continue
-                        evt = rec.get("event") or rec.get("type", "")
-                        lid = rec.get("lifecycle_id") or rec.get("path")
-                        if not lid:
-                            continue
-                        if "PRE_TRANSFER" in evt or "pre_transfer" in evt.lower():
-                            pre_only.add(lid)
-                        elif "COMMITTED" in evt or "committed" in evt.lower():
-                            committed.add(lid)
-            except Exception:
-                pass
-            interrupted = pre_only - committed
-            counts["lifecycles_failed"] = len(interrupted)
-            if interrupted:
-                # Append synthetic FAILED markers so the next run sees them
-                with open(audit_log, "a", encoding="utf-8") as fh:
-                    for lid in interrupted:
-                        fh.write(_json.dumps({
-                            "event": "CRASH_RECOVERY_LIFECYCLES_FAILED",
-                            "lifecycle_id": lid,
-                            "ts": now,
-                            "source": "mk37.1-4_reconcile",
-                        }) + "\n")
-                log.info(
-                    f"  [MK37.1-4] CRASH_RECOVERY_LIFECYCLES_FAILED "
-                    f"count={len(interrupted)}"
-                )
-    except Exception as e:
-        log.debug(f"  [MK37.1-4] lifecycle reconcile skipped: {e}")
-
-    # 3. Purge stale idempotency records older than cutoff days
-    try:
-        from pathlib import Path as _Path
-        import json as _json
-        idem_log = (_Path(__file__).resolve().parent.parent / "state" / ".mk37_idempotency.jsonl")
+        idem_log = Path(__file__).resolve().parent.parent / "state" / ".mk37_idempotency.jsonl"
         if idem_log.exists():
-            cutoff = now - (idempotency_max_age_days * 86400.0)
-            kept_lines = []
-            purged = 0
-            try:
-                with open(idem_log, encoding="utf-8") as fh:
-                    for line in fh:
-                        try:
-                            rec = _json.loads(line)
-                            ts = rec.get("timestamp", rec.get("ts", now))
-                            if ts >= cutoff:
-                                kept_lines.append(line)
-                            else:
-                                purged += 1
-                        except Exception:
-                            kept_lines.append(line)   # don't drop unparseable
-            except Exception:
-                pass
-            if purged > 0:
+            cutoff = time.time() - idempotency_max_age_days * 86400.0
+            kept, purged = [], 0
+            with open(idem_log, encoding="utf-8") as fh:
+                for line in fh:
+                    try:
+                        rec = _json.loads(line)
+                        if rec.get("timestamp", rec.get("ts", cutoff)) >= cutoff:
+                            kept.append(line)
+                        else:
+                            purged += 1
+                    except Exception:
+                        kept.append(line)   # don't drop unparseable
+            if purged:
                 with open(idem_log, "w", encoding="utf-8") as fh:
-                    fh.writelines(kept_lines)
+                    fh.writelines(kept)
                 counts["idempotency_purged"] = purged
-                log.info(
-                    f"  [MK37.1-4] CRASH_RECOVERY_IDEMPOTENCY_PURGED "
-                    f"count={purged} older_than_days={idempotency_max_age_days}"
-                )
+                log.info(f"  [MK37.1-4] CRASH_RECOVERY_IDEMPOTENCY_PURGED count={purged} "
+                         f"older_than_days={idempotency_max_age_days}")
     except Exception as e:
         log.debug(f"  [MK37.1-4] idempotency reconcile skipped: {e}")
-
-    # Telemetry
-    if counts["capabilities_revoked"]:
-        _bump("crash_recovery_capabilities_revoked",
-               counts["capabilities_revoked"])
-    if counts["lifecycles_failed"]:
-        _bump("crash_recovery_lifecycles_failed",
-               counts["lifecycles_failed"])
 
     _CRASH_RECOVERY_DONE = True
     return counts
@@ -1629,7 +1313,6 @@ __all__ = [
     # S1
     "enforce_observation_halt",
     # S2
-    "begin_sync_pass", "end_sync_pass", "get_pass_capability",
     "transfer_via_legacy_with_quorum",
     # S3a
     "transactional_dedup",

@@ -37,6 +37,14 @@ lists some of them as "mandatory", so that list is edited in the same change.
 | Transfer trust quorum: `mk35_trust`, `mk38_1_quorum_dominance`, `mk36_trust_graph` | 1,189 | Several verifiers vote on whether a transfer worked. The quorum caused a 100% transfer failure (1,963 albums), fixed by the hotfix that makes SHA-256 dominate. | Replace with one check: size plus SHA-256 of the pushed file. About 60 lines. |
 | `mk36_lifecycle` | 201 | Records lifecycle events for each transfer. | Delete, or fold into the existing log line. |
 
+**DONE 2026-11-29:** src -2,998 lines net (8 modules deleted; `mk37_wiring` lost the pass-token functions, the
+renewal/coupling/dominance installs and 2/3 of crash reconciliation). `transfer_via_legacy_with_quorum` keeps its
+name and result shape for its 6 callers but now runs the copy and one check, `_verify_on_device`: same size,
+plus same SHA-256 when the device has `sha256sum`. It resolves the path on the storage the copy went to. Before,
+every caller left `device_root` at the default `/storage/4A21-0000`, so files sent to internal storage were
+checked on the SD card. Tests: `tests/test_transfer_verify.py` (10); full suite no new failures.
+Not yet tried on the device.
+
 **Tier B: about -2,500 lines, net about -2,400.** Medium risk: these sit on the live transfer path, so each cut
 needs a device test transfer before it's trusted.
 

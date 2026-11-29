@@ -686,52 +686,13 @@ def test_mk37_1_4_crash_recovery():
 
     # T1: returns counts dict
     counts = mk37_wiring.reconcile_crash_state()
-    _check("MK37.1-4-T1 returns counts dict",
-           isinstance(counts, dict) and "capabilities_revoked" in counts)
-    _check("MK37.1-4-T1 has all expected keys",
-           all(k in counts for k in [
-               "capabilities_revoked", "lifecycles_failed", "idempotency_purged",
-           ]))
+    _check("MK37.1-4-T1 returns counts dict with idempotency_purged",
+           isinstance(counts, dict) and "idempotency_purged" in counts)
 
     # T2: idempotent — second run skips
     counts2 = mk37_wiring.reconcile_crash_state()
     _check("MK37.1-4-T2 idempotent (skipped=1 on re-run)",
            counts2.get("skipped", 0) == 1)
-
-    # T3: synthetic interrupted lifecycle gets marked FAILED
-    mk37_wiring._CRASH_RECOVERY_DONE = False
-    audit_log = _Path(__file__).parent / ".mk34_audit.jsonl"
-    if audit_log.exists():
-        audit_log.unlink()
-
-    # Write 3 lifecycle records — one with both, one with PRE only, one with COMMITTED only
-    with open(audit_log, "w", encoding="utf-8") as fh:
-        fh.write(_json.dumps({"event": "PRE_TRANSFER", "lifecycle_id": "id_complete",
-                              "ts": _time.time()}) + "\n")
-        fh.write(_json.dumps({"event": "TRANSFER_COMMITTED", "lifecycle_id": "id_complete",
-                              "ts": _time.time()}) + "\n")
-        fh.write(_json.dumps({"event": "PRE_TRANSFER", "lifecycle_id": "id_interrupted",
-                              "ts": _time.time()}) + "\n")
-        # No COMMITTED for id_interrupted — simulates crash mid-transfer
-
-    counts3 = mk37_wiring.reconcile_crash_state()
-    _check("MK37.1-4-T3 detects interrupted lifecycle",
-           counts3["lifecycles_failed"] == 1)
-
-    # T4: marker appended for the interrupted one
-    if audit_log.exists():
-        content = audit_log.read_text(encoding="utf-8")
-        _check("MK37.1-4-T4 CRASH_RECOVERY_LIFECYCLES_FAILED marker appended",
-               "CRASH_RECOVERY_LIFECYCLES_FAILED" in content
-               and "id_interrupted" in content)
-        _check("MK37.1-4-T4 complete lifecycle NOT marked failed",
-               content.count("id_complete") == 2)   # only the original 2 events
-    else:
-        _fail("MK37.1-4-T4 audit log missing")
-
-    # Cleanup
-    if audit_log.exists():
-        audit_log.unlink()
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -752,15 +713,6 @@ def test_continuity():
 
     from mk34_invariants import InvariantViolation
     _check("MK34 InvariantViolation importable", InvariantViolation is not None)
-
-    from mk35_capability import (
-        ExecutionCapability, grant_capability, require_capability,
-        revoke_all_capabilities, NoCapabilityError,
-    )
-    _check("MK35 capability primitives importable", ExecutionCapability is not None)
-
-    from mk35_trust import verify_with_quorum, TrustTier
-    _check("MK35 trust quorum importable", verify_with_quorum is not None)
 
 
 # ═══════════════════════════════════════════════════════════════════════════

@@ -1654,19 +1654,6 @@ class WalkmanSyncAgent:
         except Exception:
             pass
 
-        # MK37/S2-T3: issue a single pass-wide capability so all transfers
-        # this run are capability-gated. Cleanup is registered via atexit
-        # AND called at end of run_sync (belt-and-suspenders).
-        try:
-            from mk37_wiring import begin_sync_pass, end_sync_pass
-            import atexit as _atexit_mk37
-            begin_sync_pass(scope="*", ttl_seconds=7200.0)  # 2h max for long syncs
-            _atexit_mk37.register(end_sync_pass)
-        except ImportError:
-            pass
-        except Exception as _e_pass:
-            log.warning(f"  [MK37/S2-T3] begin_sync_pass failed (continuing): {_e_pass}")
-
         # Pre-flight health check (Rev 10)
         if not self._check_device_health("Pre-sync"):
             return
@@ -1755,19 +1742,6 @@ class WalkmanSyncAgent:
                     log.warning(f"  [Ingest] Skipped due to error: {_ie}")
 
             log.info("\nStage 0: downloading missing tracks ...")
-            # MK37.2-1: Stage 0 is the first destructive stage after the
-            # 2-3 hour enrichment + ingest scan window. Force a fresh
-            # capability so transfers triggered during download have a
-            # full TTL window. Without this, LOG_8_5_26 saw token=7d7e8348
-            # expire 3,116s before the first transfer fired.
-            try:
-                from mk37_2_renewal import begin_destructive_stage
-                begin_destructive_stage("stage_0_download", ttl_seconds=7200.0,
-                                          force_renewal=True)
-            except ImportError:
-                pass
-            except Exception as _e_stage:
-                log.warning(f"  [MK37.2-1] stage 0 bind failed (continuing): {_e_stage}")
             import downloader as dl
 
             dl_stats = dl.run_downloads(
@@ -2401,16 +2375,6 @@ class WalkmanSyncAgent:
         if self.missing:
             config.REPORT_FILE.write_text("\n".join(self.missing), encoding="utf-8")
             log.info(f"Missing report → {config.REPORT_FILE}")
-
-        # MK37/S2-T3: revoke the pass capability now that run_sync is done.
-        # Belt-and-suspenders — the atexit registered at start also covers it.
-        try:
-            from mk37_wiring import end_sync_pass
-            end_sync_pass()
-        except ImportError:
-            pass
-        except Exception as _e_end:
-            log.debug(f"  [MK37/S2-T3] end_sync_pass error (non-fatal): {_e_end}")
 
 
 # =============================================================================
