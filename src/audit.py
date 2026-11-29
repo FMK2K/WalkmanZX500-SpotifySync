@@ -1938,6 +1938,10 @@ def _normalized_folder_name(folder_name: str) -> str:
 # Main audit runner
 # ---------------------------------------------------------------------------
 
+def _reorg_on() -> bool:
+    return bool(getattr(config, "AUDIT_REORGANIZE_FOLDERS", False))
+
+
 class LibraryAuditor:
     """
     Audits all audio files on the device (and local folders) after sync.
@@ -3980,6 +3984,8 @@ class LibraryAuditor:
           2. Build canonical name: sanitize(album_artist) + " - " + sanitize(album)
           3. If folder name != canonical and canonical looks valid → rename
         """
+        if not _reorg_on():
+            return
         import re as _re_fn
 
         # Build unique folder set
@@ -4679,7 +4685,7 @@ class LibraryAuditor:
             # 6. Rename junk folder on device if needed
             old_folder_name = parts[-1] if parts else ""
             new_folder_name = sanitize_name(canonical_parts[-1], 100) if len(canonical_parts) > 1 else old_folder_name
-            if new_folder_name != old_folder_name and old_folder_name:
+            if new_folder_name != old_folder_name and old_folder_name and _reorg_on():
                 log.info(f"  [FolderAudit] Renaming folder: '{old_folder_name}' -> '{new_folder_name}'")
                 if self.dry_run:
                     log.info(f"  [DRY-RUN] Would rename folder on device: '{old_folder_name}' -> '{new_folder_name}' — no device write")
@@ -4708,7 +4714,7 @@ class LibraryAuditor:
             folder_moved = (canonical_parts != [config.MUSIC_ROOT] + list(parts))
             for ef, local_path in pulled_files:
                 changed, final_path = audit_results.get(ef["key"], (False, None))
-                if changed:
+                if changed or not _reorg_on():
                     # Already pushed by _audit_one_device_file — skip.
                     continue
                 # Use the final (possibly renamed) local path; fall back to original.
@@ -4735,7 +4741,7 @@ class LibraryAuditor:
                     log.error(f"  [FolderAudit] Upload failed for {new_filename}: {e}")
 
             # 8. Delete the old folder (if it's different from the new one)
-            if canonical_parts != [config.MUSIC_ROOT] + parts:
+            if _reorg_on() and canonical_parts != [config.MUSIC_ROOT] + parts:
                 if self.dry_run:
                     log.info(f"  [DRY-RUN] Would delete old folder: {storage}/{'/'.join(parts)} — no device write")
                 else:
@@ -4782,6 +4788,8 @@ class LibraryAuditor:
         and merge all files from duplicate folders into one canonical folder.
         After merging, delete the empty source folders.
         """
+        if not _reorg_on():
+            return
         import walkman_dedup as _wd_prot
         try:
             _protected = _wd_prot._load_favplaylist_protected_paths()

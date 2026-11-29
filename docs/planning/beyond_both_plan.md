@@ -41,6 +41,9 @@ So `main` currently holds untested work.
 
 ## Phase 1 — Pay down our own debt (the flaw no feature will fix)
 
+**Started 2026-11-29.** Audit done (`docs/planning/phase1_audit.md`); LibraryAuditor isolated (folder passes gated
+off, FULL PIPELINE confirm). Tier A / tier B cuts and the single `device_delete` path await approval.
+
 - [ ] Run `/ponytail-audit` over the safety layers (`mk34_*` to `mk39_*`, `mk15_*`, ~10k lines). List each one as
       **keep** (it guards a real delete or write path), **merge**, or **delete** (never called, or duplicates another).
 - [ ] Map every destructive primitive to one guarded path (`mutation_path_audit.py` already does discovery; re-run it).

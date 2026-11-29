@@ -1928,6 +1928,12 @@ class App(ctk.CTk):
           6. Post-reorganize audit (verify tags on moved files)
           7. Walkman DB refresh
         """
+        if self._reorg_dryrun_var.get():
+            messagebox.showinfo("Full Pipeline", "FULL PIPELINE has no dry-run mode. Untick Dry-run to run it for real.")
+            return
+        if not messagebox.askyesno("Full Pipeline", "This makes real changes on the Walkman: hard-deletes duplicates, "
+                                   "soft-deletes more to .deleted/, reorganizes folders and rewrites tags. Continue?"):
+            return
         # Force audit + reorganize on for the full pipeline run
         config.AUDIT_AFTER_SYNC = True
         if self._force_audit_var.get():

@@ -300,6 +300,10 @@ AUDIT_FIELDS = {
 # files in batches as before.
 AUDIT_FOLDER_MODE = False
 
+# The auditor's folder rename / merge / move passes are known-broken (Music/Music uploads, deletes folders it
+# just pushed into, re-splits merged albums; dry-run 2026-10-17). Off until fixed; tag fixes still run.
+AUDIT_REORGANIZE_FOLDERS = False
+
 # When True, LibraryAuditor.run() skips the local-files phase (LOCAL_FOLDERS,
 # e.g. ~/Downloads) entirely and goes straight to the on-device audit. Set via
 # `python cli_runner.py audit --device-only` — useful for testing/validating
