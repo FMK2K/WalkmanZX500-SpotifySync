@@ -63,69 +63,6 @@ import config
 import mtp_transfer as mtp
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# MK34 P4-T3: Pre-deletion dedup blocked unless verified
-# ═══════════════════════════════════════════════════════════════════════════
-# CTO mandate (MK34 directive): "STOP pre-deletion dedup."
-DEDUP_DESTRUCTIVE_VERIFIED = False
-
-
-def _set_dedup_verified(value: bool = True) -> None:
-    """Called by mk34_invariants.gate_pre_execution() after invariants pass."""
-    global DEDUP_DESTRUCTIVE_VERIFIED
-    DEDUP_DESTRUCTIVE_VERIFIED = bool(value)
-
-
-def _check_destructive_verified(operation_name: str = "destructive_op",
-                                 capability=None) -> bool:
-    """
-    MK35 Q2-T3 + Q5-T3: Capability-gated destructive check.
-
-    Replaces the convention-based MK34 flag with a structural capability arg.
-    When capability is provided and valid, the destructive operation may
-    proceed. When None, falls back to the legacy MK34 flag with a deprecation
-    warning (so in-flight rollouts don't break).
-
-    Returns True if destructive op may proceed; False (with log) otherwise.
-    """
-    # MK35 Q2-T3: capability path (preferred)
-    if capability is not None:
-        try:
-            from mk35_capability import require_capability
-            require_capability(capability,
-                                operation="dedup_destructive",
-                                path=operation_name,
-                                consume=True)
-            return True
-        except ImportError:
-            pass
-        except Exception as e:
-            import logging as _log_p4t3
-            _log_p4t3.getLogger(__name__).warning(
-                f"  [Dedup/MK35-Q2] Capability check failed for "
-                f"operation={operation_name!r}: {e}"
-            )
-            return False
-
-    # MK34 P4-T3 fallback (legacy convention-based flag)
-    if not DEDUP_DESTRUCTIVE_VERIFIED:
-        import logging as _log_p4t3
-        _log_p4t3.getLogger(__name__).warning(
-            f"  [Dedup/MK34-P4-T3] DEDUP_DESTRUCTIVE_BLOCKED operation={operation_name!r} "
-            f"— DEDUP_DESTRUCTIVE_VERIFIED=False. Run through mk34_invariants gate first. "
-            f"CTO Class C: no destructive op without verified alternative."
-        )
-        return False
-
-    # Convention-based path active — log a deprecation note so operators
-    # know to migrate to capabilities (MK36+ may remove the flag entirely)
-    import logging as _log_p4t3
-    _log_p4t3.getLogger(__name__).debug(
-        f"  [Dedup/MK35-Q2] DEDUP_LEGACY_FLAG_PATH operation={operation_name!r} "
-        f"— consider passing capability= for structural enforcement."
-    )
-    return True
-
 try:
     from device_library import _is_junk_prefix as _dev_is_junk_prefix
 except ImportError:

@@ -180,17 +180,11 @@ def persist_lifecycle_events(events: list,
     p = Path(audit_log_path) if audit_log_path else Path(".mk34_audit.jsonl")
 
     try:
-        # Use canonical JSON if MK36 R3 helper available; fall back to default
-        try:
-            from mk36_runtime import canonical_json
-        except ImportError:
-            import json
-            def canonical_json(obj): return json.dumps(obj, sort_keys=True)
-
+        import json
         with p.open("a", encoding="utf-8") as fh:
             for ev in events:
                 row = {"type": "LIFECYCLE", **ev.to_dict()}
-                fh.write(canonical_json(row) + "\n")
+                fh.write(json.dumps(row, sort_keys=True) + "\n")
     except Exception as e:
         log.warning(f"  [MK36/R4] persist_lifecycle_events failed: {e}")
 

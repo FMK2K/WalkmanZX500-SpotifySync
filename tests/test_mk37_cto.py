@@ -750,11 +750,7 @@ def test_continuity():
     _check("MK15 idempotency guard importable", IdempotencyGuard is not None)
     _check("MK15 OperationType has FILE_DELETE", hasattr(OperationType, "FILE_DELETE"))
 
-    from mk15_file_coherence import FileCoherenceGuard, get_guard as get_fc_guard
-    _check("MK15 file coherence guard importable + dataclass-fixed",
-           FileCoherenceGuard is not None)
-
-    from mk34_invariants import InvariantViolation, gate_pre_execution
+    from mk34_invariants import InvariantViolation
     _check("MK34 InvariantViolation importable", InvariantViolation is not None)
 
     from mk35_capability import (

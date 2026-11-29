@@ -253,13 +253,11 @@ def audit_dependency_graph() -> DependencyAuditReport:
     missing, the corresponding S-ticket protection degrades.
     """
     mandatory_names = [
-        "mk15_halt_gate", "mk15_idempotency", "mk15_file_coherence",
-        "mk34_invariants", "mk34_executor", "mk34_observer",
-        "mk35_capability", "mk35_trust", "mk35_pure_replay", "mk35_policy",
+        "mk15_halt_gate", "mk15_idempotency", "mk34_invariants",
+        "mk35_capability", "mk35_trust",
     ]
     optional_names = [
-        "mk36_trust_graph", "mk36_capability_store",
-        "mk36_runtime", "mk36_lifecycle", "mk36_snapshot_lineage",
+        "mk36_trust_graph", "mk36_capability_store", "mk36_lifecycle",
     ]
 
     mandatory: Dict[str, bool] = {}
@@ -1190,7 +1188,7 @@ def offline_provider_capability_check(provider_name: str) -> None:
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# S4 / P1-1 — Lock-Aware Tag Writes (mk15_file_coherence)
+# S4 / P1-1 — Lock-Aware Tag Writes
 # ═══════════════════════════════════════════════════════════════════════════
 
 @contextmanager
@@ -1406,56 +1404,6 @@ def record_provider_failure(name: str, error_class: str = "unknown",
 
 def is_provider_available(name: str) -> bool:
     return _PROVIDER_REGISTRY.get(name).is_available()
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# Backward-compat: keep transfer_with_executor for callers that prefer the
-# direct mk34_executor path
-# ═══════════════════════════════════════════════════════════════════════════
-
-def transfer_with_executor(
-    source_local_path: str, device_relpath: str, *,
-    expected_hash: Optional[str] = None,
-    adb_path: str = "adb",
-    device_root: str = "/storage/4A21-0000",
-    legacy_fallback: Optional[Callable] = None,
-) -> Dict[str, Any]:
-    """Direct mk34_executor path. For most production sites prefer
-    transfer_via_legacy_with_quorum instead."""
-    cap = get_pass_capability()
-    try:
-        from mk34_executor import transfer_one
-    except ImportError:
-        if legacy_fallback is not None:
-            ok = bool(legacy_fallback(source_local_path, device_relpath))
-            return {"accepted": ok, "completed": ok,
-                    "transport_used": "legacy_fallback",
-                    "reason": "mk34_executor_missing"}
-        raise RuntimeError("mk34_executor not available and no legacy_fallback supplied")
-
-    try:
-        outcome = transfer_one(
-            source_local_path=source_local_path,
-            device_relpath=device_relpath,
-            expected_hash=expected_hash,
-            adb_path=adb_path, device_root=device_root,
-            capability=cap,
-        )
-    except Exception as e:
-        if legacy_fallback is not None:
-            ok = bool(legacy_fallback(source_local_path, device_relpath))
-            return {"accepted": ok, "completed": ok,
-                    "transport_used": "legacy_fallback_after_executor_error",
-                    "reason": f"executor_raised: {type(e).__name__}"}
-        raise
-
-    return {
-        "accepted": outcome.accepted, "completed": outcome.completed,
-        "transport_used": outcome.transport_used,
-        "reason": outcome.failure_reason or "completed",
-        "device_hash": getattr(outcome, "device_hash", None),
-        "elapsed_s": outcome.elapsed_s,
-    }
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -1682,7 +1630,6 @@ __all__ = [
     "enforce_observation_halt",
     # S2
     "begin_sync_pass", "end_sync_pass", "get_pass_capability",
-    "transfer_with_executor",
     "transfer_via_legacy_with_quorum",
     # S3a
     "transactional_dedup",

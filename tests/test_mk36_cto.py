@@ -188,115 +188,6 @@ def test_r2_durable_store():
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# R3 — Runtime Fingerprint
-# ═══════════════════════════════════════════════════════════════════════════
-def test_r3_runtime_fingerprint():
-    _section("R3 — Runtime Fingerprint (mk36_runtime.py)")
-    from mk36_runtime import (
-        canonical_json, RuntimeFingerprint,
-        compute_runtime_fingerprint, describe_runtime_drift,
-    )
-
-    # R3-T3: canonical_json
-    obj = {"b": 2, "a": 1}
-    cj = canonical_json(obj)
-    _check("R3-T3 canonical_json sorts keys",
-           cj == '{"a":1,"b":2}')
-    _check("R3-T3 canonical_json is deterministic",
-           canonical_json(obj) == canonical_json(obj))
-
-    # Special chars escaped
-    cj_unicode = canonical_json({"name": "café"})
-    _check("R3-T3 canonical_json escapes non-ASCII (ensure_ascii=True)",
-           "\\u00e9" in cj_unicode or "\\u00E9" in cj_unicode)
-
-    # R3-T1: RuntimeFingerprint
-    _check("R3-T1 RuntimeFingerprint is frozen",
-           RuntimeFingerprint.__dataclass_params__.frozen)
-
-    fp1 = compute_runtime_fingerprint()
-    _check("R3-T1 fingerprint_sha256 is 64 hex chars",
-           len(fp1.fingerprint_sha256) == 64)
-    _check("R3-T1 python_version is 3-tuple",
-           isinstance(fp1.python_version, tuple)
-            and len(fp1.python_version) == 3)
-    _check("R3-T1 module_hashes_sha256 is 64 hex chars",
-           len(fp1.module_hashes_sha256) == 64)
-
-    # R3-T1 deterministic across calls (no clocks involved)
-    fp2 = compute_runtime_fingerprint()
-    _check("R3-T1 fingerprint deterministic across calls",
-           fp1.fingerprint_sha256 == fp2.fingerprint_sha256)
-
-    # R3-T1 to_dict round-trip
-    d = fp1.to_dict()
-    _check("R3-T1 to_dict has all expected keys",
-           {"pythonVersion", "byteOrder", "localeStr", "moduleHashesSha256",
-            "policyFileSha256", "canonicalFormSha256", "fingerprintSha256"}
-            <= set(d))
-
-    # R3-T1 matches() lenient vs strict
-    _check("R3-T1 fingerprint matches itself (strict)",
-           fp1.matches(fp1, strict=True))
-
-    # describe_runtime_drift on identical fingerprints = empty
-    drifts = describe_runtime_drift(fp1, fp1)
-    _check("R3-T1 describe_runtime_drift on identical fp = []",
-           drifts == [])
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# R3 integration: bundle persists fingerprint; replay detects runtime drift
-# ═══════════════════════════════════════════════════════════════════════════
-def test_r3_replay_integration():
-    _section("R3 integration — Bundle persistence carries fingerprint")
-    from mk35_pure_replay import (
-        persist_input_bundle, load_input_bundle, replay_pure, DriftReport,
-    )
-    from mk34_reconciliation import (
-        ReconciliationEngine, MK34InputBundle, make_record, SourceType
-    )
-
-    bundles_path = Path(tempfile.mktemp(suffix=".jsonl"))
-    audit_path   = Path(tempfile.mktemp(suffix=".jsonl"))
-
-    try:
-        bundle = MK34InputBundle(records=[
-            make_record('R3|integration', {'genre': 'House'},
-                        SourceType.SPOTIFY_METADATA_CACHE, 's1', 0.95),
-            make_record('R3|integration', {'genre': 'Trance'},
-                        SourceType.GENRE_CACHE, 'g1', 0.80),
-        ])
-        bundle.run_id = "test_r3_integration"
-
-        # Persist via the integrated path
-        persist_input_bundle(bundle, path=bundles_path)
-        loaded = load_input_bundle("test_r3_integration", path=bundles_path)
-        _check("R3-T2 bundle loads back",
-               loaded is not None)
-        _check("R3-T2 _runtimeFingerprint embedded in bundle",
-               "_runtimeFingerprint" in loaded)
-        fp_dict = loaded.get("_runtimeFingerprint")
-        _check("R3-T2 fingerprint dict has fingerprintSha256",
-               isinstance(fp_dict, dict) and "fingerprintSha256" in fp_dict)
-
-        # Run engine then replay → DriftReport now carries runtime_drift
-        engine = ReconciliationEngine(bundle, audit_log_path=audit_path)
-        engine.run()
-        report = replay_pure("test_r3_integration",
-                              audit_log_path=audit_path,
-                              bundles_path=bundles_path)
-        _check("R3-T2 DriftReport.runtime_drift attribute exists",
-               hasattr(report, "runtime_drift"))
-        _check("R3-T2 same-runtime replay → empty runtime_drift",
-               report.runtime_drift == ())
-
-    finally:
-        bundles_path.unlink(missing_ok=True)
-        audit_path.unlink(missing_ok=True)
-
-
-# ═══════════════════════════════════════════════════════════════════════════
 # R4 — Event Lifecycle Model
 # ═══════════════════════════════════════════════════════════════════════════
 def test_r4_lifecycle():
@@ -516,30 +407,6 @@ def test_continuity():
     _check("MK35 Q2 grant_capability still issues ExecutionCapability",
            isinstance(cap, ExecutionCapability))
 
-    from mk35_pure_replay import DriftReport, replay_pure
-    # DriftReport is a frozen dataclass; check via __dataclass_fields__
-    df_fields = set(DriftReport.__dataclass_fields__)
-    _check("MK35 Q3 DriftReport still has core fields",
-           {"run_id", "decisions_logged", "decisions_replayed",
-            "drift_count", "drifts", "pure"} <= df_fields)
-
-    from mk35_policy import PolicyDocument, load_default_policy, evaluate_policy
-    policy = load_default_policy()
-    _check("MK35 Q4 default policy still loads",
-           isinstance(policy, PolicyDocument))
-
-    # MK34 still works
-    from mk34_reconciliation import (
-        ReconciliationEngine, MK34InputBundle, make_record, SourceType
-    )
-    bundle = MK34InputBundle(records=[
-        make_record('continuity|t1', {'genre': 'House'},
-                    SourceType.SPOTIFY_METADATA_CACHE, 's1', 0.95),
-    ])
-    out = ReconciliationEngine(bundle).run()
-    _check("MK34 P1 ReconciliationEngine still produces output",
-           len(out.tracks) == 1)
-
     # MK33 markers
     from genre_client import classify_conflict_severity
     _check("MK33 O3 novel severity still works",
@@ -557,8 +424,6 @@ if __name__ == "__main__":
 
     test_r1_trust_graph()
     test_r2_durable_store()
-    test_r3_runtime_fingerprint()
-    test_r3_replay_integration()
     test_r4_lifecycle()
     test_r5_snapshot_lineage()
     test_r1_quorum_integration()
@@ -569,7 +434,6 @@ if __name__ == "__main__":
     if _failed == 0:
         print("  ✅ R1 — Trust provenance graph (correlated-failure closed)")
         print("  ✅ R2 — Durable capability store (process-local closed)")
-        print("  ✅ R3 — Runtime fingerprint (mathematical replay closed)")
         print("  ✅ R4 — Event lifecycle model (temporal coupling visible)")
         print("  ✅ R5 — Snapshot lineage observer (state-native foundation)")
         print("  ✅ Score targets met: Distributed 7→9, Determinism 8.5→9.5,")

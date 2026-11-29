@@ -22,6 +22,10 @@ caller, only tests. Scope: the 26 modules `mk15_*` and `mk34_*` to `mk39_*`, 10,
 | `mk34_invariants`: shrink to the `InvariantViolation` class | ~270 | The class is used by the live halt gate; the `gate_*` / `assert_*` functions are dead (see `mk34_planner`). |
 | Dead functions elsewhere | ~150 | `mk37_wiring.transfer_with_executor`; `walkman_sync._mk34_p4t2_run_invariant_gate`; `walkman_dedup.DEDUP_DESTRUCTIVE_VERIFIED` / `_set_dedup_verified` / `_check_destructive_verified` (never called; deletes are governed by the wrappers in tier C); `genre_client.to_mk34_normalized_track`. |
 
+**DONE 2026-11-29:** src -3,408 lines net (8 modules deleted, `mk34_invariants` cut to the exception class, the
+dead functions removed), tests -970 (11 test functions that only exercised deleted code). Full suite: no new
+failures. Leftover: `state/mk35_default_policy.json` is now unused (runtime data, left in place).
+
 **Tier A total: about -3,350 lines**, plus the tests that only exercise these modules. `mk37_wiring.audit_dependency_graph`
 lists some of them as "mandatory", so that list is edited in the same change.
 

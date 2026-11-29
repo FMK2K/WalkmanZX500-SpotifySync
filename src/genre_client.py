@@ -1041,19 +1041,6 @@ class ResolvedView:
             f"evidence={len(self.all_evidence)} sources)"
         )
 
-    def to_mk34_normalized_track(self, track_key: str, identity: dict | None = None):
-        """
-        MK34 P1-T3 bridge: hydrate this ResolvedView into a NormalizedTrack.
-        Allows the MK33 evidence projection to feed the MK34 reconciliation engine
-        without data migration. Both layers coexist during the MK33 → MK34 transition.
-        """
-        try:
-            from mk34_reconciliation import NormalizedTrack
-            return NormalizedTrack.from_resolved_view(track_key, self.to_dict(), identity)
-        except ImportError:
-            # mk34_reconciliation not yet installed; return None as graceful degradation
-            return None
-
 
 def build_resolved_view(chosen_genre, phase1_evidence=None, ai_evidence=None,
                         decision_path="unknown", severity="trivial"):
