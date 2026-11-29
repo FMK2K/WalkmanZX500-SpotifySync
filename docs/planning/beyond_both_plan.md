@@ -1,6 +1,6 @@
 # Better Than Both — plan to close our flaws and gaps
 
-**Status:** DRAFT, not signed off. No code written. Every phase stays plan-only until it is approved.
+**Status:** Phase 0 done (2026-11-29). Phases 1 to 6 are drafts; each stays plan-only until it is approved.
 
 **Basis:** `docs/planning/walkman_studio_comparison.md` (2026-11-29).
 
@@ -20,13 +20,25 @@ along the way rather than piling more on top of it.
 
 ## Phase 0 — Land what's already built (gating)
 
-The Task 49 GUI work (Studio shell, format picker, library pages, player/lyrics/trim/backup) sits uncommitted on this
-branch, mixed in with the skin work.
+**Update 2026-11-29:** the Task 49 GUI work (Studio shell, format picker, library pages, player/lyrics/trim/backup)
+was committed with the skin work in a single snapshot commit (`c53a138`), which is now GitHub `main`. The old
+`master` was renamed `legacy-gui` (the older GUI version); the old upload on `main` is kept as `main-old-upload`.
+So `main` currently holds untested work.
 
-- [ ] Split the work into commits: GUI/Task 49 on its own branch, Android skin on `feature/hifi-silver-skin`.
-- [ ] Run the full test suite against a fresh baseline and record any new failures.
-- [ ] Click through every page in the live GUI. `tests/test_gui_buttons.py` must still find all 112 labels.
-- **Done when:** both branches are committed, the test comparison is recorded, and no button is lost.
+- [x] ~~Split the work into commits~~. Done as one snapshot instead. Split it later only if a revert needs to isolate
+      the skin change (`CassetteView.java`).
+- [x] Run the full test suite against a fresh baseline and record any new failures. **Done 2026-11-29: 0 new
+      failures** (main 810 passed / 648 failed / 28 errors vs. pre-snapshot `7d06170` 795 / 648 / 28; the +15 are
+      the new tests). The 648 + 28 pre-existing failures feed Phase 1. Details in `progress.md`.
+  - Fixed on the way: `test_canary_tag_roundtrip_retry.py` reached the real device over MTP at import and hung
+    the whole suite (pre-existing). Now mocked.
+- [x] Click through every page in the live GUI. **Done: all 19 pages open with 0 errors, startup 4.7 s, 142 labels;
+      none of the 112 baseline labels is missing** (`tests/gui_button_baseline.json`; the comparison's "88" counted
+      tool buttons only).
+- **Done when:** the test comparison is recorded and no button is lost. **PHASE 0 DONE (2026-11-29).**
+- **Incident during Phase 0:** the real `state/` was wiped (see `progress.md`). Phase 1 and later work that
+  reads journals or plans in `state/` must assume they are gone unless the user restores them from Previous
+  Versions.
 
 ## Phase 1 — Pay down our own debt (the flaw no feature will fix)
 
@@ -34,8 +46,8 @@ branch, mixed in with the skin work.
       **keep** (it guards a real delete or write path), **merge**, or **delete** (never called, or duplicates another).
 - [ ] Map every destructive primitive to one guarded path (`mutation_path_audit.py` already does discovery; re-run it).
 - [ ] Delete or isolate the dormant, unsafe `LibraryAuditor` paths (memory: `project_library_auditor_dormant_unsafe`).
-- [ ] **Open item, the user decides:** audit past deep-clean deletions for lost alternate recordings, since the
-      dedup guard never worked before 2026-11-01. Needs the journals in `state/` and the backup.
+- **Decided (2026-11-29): no audit.** The user accepts the risk that past deep-clean deletions (before the
+  2026-11-01 dedup-guard fix) removed some alternate recordings.
 - **Done when:** the module count and line count go down, every delete path has one guard, and the tests show no
   new failures.
 
@@ -70,8 +82,9 @@ branch, mixed in with the skin work.
 - [ ] **Tag sheet** for one song or a whole album: edit title, artist, album, album artist, track/disc, year and
       genre; renumber; replace the cover by drag-and-drop or file pick. Writes go through `mk39_tag_write_gate` and
       the device push uses the `adb_transfer` safe-overwrite.
-  - **User decision:** a manual edit is an explicit choice, so it may overwrite an existing genre. The fill-only
-    rule stays in force for automated passes.
+  - **Decided (2026-11-29):** the tag sheet has an "overwrite existing genre" option that is **off by default**, so
+    manual edits behave like the automated fill-only rule unless the user ticks it. Automated passes stay fill-only
+    with no option.
 - [ ] **Lookup picker:** candidates from MusicBrainz/Cover Art Archive and Deezer. The clients already exist in
       `genre_client.py` and `walkman_cover_fill.py`. Nothing is applied automatically; the user picks.
 - [ ] **Playlist editor:** open an `.m3u8`, add from the library, reorder, move to top, remove repeats, then save
@@ -90,7 +103,30 @@ branch, mixed in with the skin work.
 - [ ] **Trim:** keep the current start/end dialog and add a preview-the-cut button through `device_media.play`.
   - No waveform studio (YAGNI for a curation tool). Revisit if trimming becomes frequent.
 
+- [ ] **Hi-res source (decided 2026-11-29: keep the Hi-Res FLAC option, research free alternatives).** Research
+      findings are below. Next step: a cheap overlap test, not a new downloader.
+  - **Free and legal hi-res exists, but only for niche catalogs:**
+    - Bandcamp free / $0 name-your-price releases. FLAC at whatever bit depth the artist uploaded; 200 free
+      downloads per month per account; no official API, only community scrapers (`free-bandcamp-downloader`).
+    - Internet Archive (Live Music Archive, public-domain and Creative Commons uploads). Has a real search API.
+    - Label samplers: 2L (24/96 to 24/192), Linn free-download promotions, HDtracks sampler, Blue Coast. Single tracks,
+      not albums.
+  - **None of these cover a mainstream, Spotify-sourced library.** For that catalog, hi-res means Qobuz or Tidal
+    (both up to 24/192; streamrip already supports both). Both are paid, and downloading through streamrip may break
+    their terms of service.
+  - **Overlap test, done 2026-11-29** (100 albums; details in `findings.md`): only **1 of 100** albums is free,
+    legal and the real release on Bandcamp, with bit depth unknown. Every Internet Archive match was an unlicensed
+    upload. **Decision: no free hi-res resolver, and the project stays free-only, so paid sources are parked.**
+    Keep the Hi-Res FLAC option and the honest "delivered: 16-bit" labelling. If free-only is ever relaxed, the
+    route is a Tidal/Qobuz account through the existing streamrip path (gbrain page
+    `decisions/hires-flac-source-free-only`).
+  - **Side finding:** about 18 of 100 albums are sold as FLAC on the artist's or label's official Bandcamp page.
+    A "buy on Bandcamp" link in the inspector (Phase 3) would cost almost nothing, if wanted.
+
 ## Phase 6 — The part neither has: close the loop on the device
+
+**Runs alongside Phases 2 to 4** (decided 2026-11-29). The skin is Android code in `android/walkman_skin/` and shares
+nothing with the Python GUI work except the album-colour seed below, so the two tracks don't block each other.
 
 - [ ] Finish companion app milestones M3 to M5 (spinning reels, tape winding from the real playback position,
       transport, crossfades). Plan: `zx507_companion_app_plan.md`.
@@ -110,13 +146,12 @@ branch, mixed in with the skin work.
 | `folder.jpg` writing | Verified that the Sony player ignores it; it shows embedded art only. |
 | DMG-style packaging and an updater | Maybe a PyInstaller `.exe` after Phase 3, if the user wants to share the app. |
 
-## Decisions needed from the user
+## Decisions (answered 2026-11-29)
 
-1. Phase 1: audit past deep-clean deletions now, or accept the risk?
-2. Phase 4: may manual tag edits overwrite existing genres? (Proposed: yes for manual edits, fill-only for automated
-   passes.)
-3. Phase order: is Phase 6 (the skin) to run alongside Phases 2 to 4, or after them?
-4. Hi-res source: retry the Qobuz login, or drop the Hi-Res FLAC download option until a source works?
+1. Past deep-clean deletions: **accept the risk**, no audit.
+2. Manual genre edits: **an overwrite option, off by default**. Automated passes stay fill-only.
+3. Phase 6 (the skin): **alongside** Phases 2 to 4.
+4. Hi-res source: **keep the option**, research free alternatives (findings in Phase 5).
 
 ## Risks
 

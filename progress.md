@@ -5843,3 +5843,9 @@ Qobuz direct login: 401 "User authentication is required"; not fixable in code, 
 Live on ZX507: refresh 11,841 tracks, playlist backup 36 files, restore dry-run 0 missing, player start 1.0s, synced lyrics, trim 2.0s.
 Bugs caught live: withdraw() hid the window permanently (CTk), lyrics no-op while LYRICS_ENABLED off, FLAC trim stale header, cover versions accepted by waterfall.
 ffprobe broken on this machine (shared library error); ffmpeg and ffplay work.
+
+## Session 2026-11-29: Phase 0 + INCIDENT (state/ wiped)
+- Phase 0 test comparison (per-file pytest, 5-min cap each): main c53a138 vs pre-snapshot 7d06170. **0 new failures.** main 810 passed / 648 failed / 28 errors / 12 skipped; baseline 795 / 648 / 28 / 12. The +15 are the new test_format_target (12) + test_gui_buttons (3). Pre-existing failures: mostly tests reading source by bare filename (broken by the 09-08 src/ reorg, e.g. 325x "No such file 'acoustid_verify.py'"), plus missing modules (mk36_snapshot_lineage, sync_operations.StageState). Mixed causes; Phase 1 work.
+- Fixed a hang: tests/test_canary_tag_roundtrip_retry.py called the REAL mtp_transfer._get_storage_root (COM) at import, so pytest hung at collection. Now mocked for the file. Pre-existing (also hung on baseline).
+- GUI page walk: all 19 pages open with 0 errors, startup 4.7s, 142 labels (baseline 112, none missing per test_gui_buttons).
+- **INCIDENT:** the baseline git worktree had state/ as a JUNCTION to the real state/. Removing the junction failed (`cmd` not on PATH in pwsh), then `git worktree remove --force` followed the junction and DELETED ALL FILES IN THE REAL state/. No backup of state/ exists (archive/state_backups has only old favorites-plan copies). .env, data/, logs/ intact. Disk is an NVMe SSD (TRIM makes undelete unlikely). Recovery: user to check Previous Versions (admin); otherwise regenerate caches/snapshot.

@@ -1340,3 +1340,11 @@ MK37 mandatory-module warnings; streamrip's own "01." prefixes (renamed by us).
 - Theme tokens: obsidian #101114, card #18191D, cardHover #202126, input #141519, silver #DCE0E8, silverLight #F2F4F8, silverMuted #9BA0AC, silverDark #5F6470, hiResGold #E8B944. No gradients bg, no glow, 1px borders, white pill primary button, 38pt control height, min window 1366x768.
 - Layout: left sidebar sections (Device / Local Music Library / Walkman Library / Tools) with count pills; Device Overview = header + stat pills + storage cards + quick-workflow cards + compliance list; Transfer page = dest/preset/start cards + option chips + queue + bottom player.
 - Their preset list: direct copy; FLAC 16/44.1, 24/48, 24/96, 24/192; MP3 320/256/V0; AAC 320/256; ALAC; WAV.
+
+## Hi-res free-source overlap test (2026-11-29)
+- Script + raw results: outputs/reports/hires_overlap_test.py, hires_overlap_test_2026-11-29.json. Source: state/walkman_snapshot.json (2026-11-01), 692 albums with >=4 tracks, 100 sampled (seed 42). Bandcamp site search + album page data; Internet Archive advancedsearch (Flac / "24bit Flac" formats).
+- Bandcamp: 29/100 matched, but 11 were fan edits / chopped-and-screwed / instrumentals / spam pages, not the original. ~18 are official artist or label pages (Radiohead, Flying Lotus x5, Kamasi x2, Mac DeMarco x2, Madvillain, MF DOOM, Nirvana, Toro y Moi, Alchemist x2, MF Grimm, Channel Tres), all PAID except 1.
+- Free AND legal AND the real album: 1/100 (Mac DeMarco - Dog On The Rock, $0 name-your-price). Bit depth unknown without downloading; the page-text "24-bit" hint is unreliable.
+- Internet Archive: 12/100 matched, 19 items, all unlicensed uploads of commercial albums (one falsely self-tagged CC0). The 3 "24bit Flac" hits are unlicensed. Legal hits: 0.
+- Conclusion: a free hi-res resolver is not worth building (~1% coverage, 0 confirmed hi-res). Bandcamp is a real PAID FLAC source for ~18% of the library (indie / jazz / underground rap), paying artists directly. Mainstream hi-res = Qobuz or Tidal (paid).
+- Limits: one sample of 100; name match threshold 0.8 may miss some; Bandcamp search is an undocumented site endpoint.

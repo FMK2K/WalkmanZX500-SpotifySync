@@ -17,6 +17,10 @@ from spiral_orchestrator import SpiralOrchestrator
 passed = 0
 failed = 0
 
+# The probe asks MTP for the storage roots first; unmocked, that reaches the real device over COM and hangs.
+_no_mtp = mock.patch("mtp_transfer._get_storage_root", return_value=None)
+_no_mtp.start()
+
 
 def _check(label, cond):
     global passed, failed
@@ -90,6 +94,8 @@ with mock.patch("spiral_orchestrator.config.USE_ADB", True), \
     result = orch._probe_tag_roundtrip()
     _check("ok=False with no candidates", result["ok"] is False)
     _check("clear 'no mp3 found' detail", "No .mp3" in result["detail"])
+
+_no_mtp.stop()
 
 print(f"\n{'=' * 60}")
 print(f"canary tag_roundtrip retry: {passed} passed, {failed} failed")
