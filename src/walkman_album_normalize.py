@@ -55,6 +55,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import config
 import adb_transfer as adb
+import device_delete
 import walkman_dedup as wd
 import album_completeness as ac
 import walkman_deluxe_merge as dm      # _base_album / _split_name / _QUAL / _sanitize / _NUM
@@ -421,7 +422,7 @@ def main() -> int:
                 print(f"   DEL  {f['filename']}   (unmatched dup of '{ug[0][1]}')")
                 if args.execute:
                     src = f"{sroot}/{rel}/{f['filename']}"
-                    adb._rm_f(src)
+                    device_delete.delete(src, hard=True, reason="album_normalize: unmatched dup")
                     if not adb._exists(src):
                         n_del += 1
 
@@ -437,7 +438,7 @@ def main() -> int:
                 print(f"   DEL  {f['filename']}   (dup of canon #{tnum:02d} '{_ct}')")
                 if args.execute:
                     src = f"{sroot}/{rel}/{f['filename']}"
-                    adb._rm_f(src)
+                    device_delete.delete(src, hard=True, reason="album_normalize: dup")
                     if not adb._exists(src):
                         n_del += 1
 

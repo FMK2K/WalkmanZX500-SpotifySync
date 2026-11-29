@@ -42,6 +42,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import config
 import adb_transfer as adb
+import device_delete
 import walkman_dedup as wd
 
 try:
@@ -147,7 +148,7 @@ def main() -> int:
                 restar.pop()
             continue
         if adb._exists(inf_dev):
-            adb._rm_f(inf_dev)
+            device_delete.delete(inf_dev, hard=True, allow_protected=True, reason="fav_upgrade: inferior copy")
             if not adb._exists(inf_dev):
                 n_del += 1
             else:

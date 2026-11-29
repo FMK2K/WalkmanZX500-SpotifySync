@@ -17,9 +17,10 @@ Cleans up legacy corruption from pre-14.9 runs:
       to playback, and they trigger exists() hits in the sync that skip
       re-downloading the actual track.
 
-Scrub deletes both classes automatically, per user request, with a
-WARNING log line per deletion.  No quarantine; no dry-run default.  A
-summary line is emitted at the end.
+Scrub removes both classes automatically, per user request, with a
+WARNING log line per removal; no dry-run default.  Since 2026-11-29 they
+are moved into Music/.deleted/ (device_delete, soft) rather than rm'd.
+A summary line is emitted at the end.
 
 The scrub uses the device_index (populated by refresh() earlier in the
 same preflight sequence) to answer blocker questions in O(1) instead of
@@ -52,7 +53,7 @@ def scrub_device(
     the index so subsequent queries stay consistent).
     """
     try:
-        from adb_transfer import _adb_cmd, _shell_quote
+        import device_delete
     except Exception as e:
         log.warning(f"[Scrub] adb_transfer unavailable: {e}")
         return {
@@ -104,12 +105,9 @@ def scrub_device(
                 f"[Scrub] Removing file blocking planned folder: "
                 f"{path}{sz_str}"
             )
-            _adb_cmd(
-                ["shell", "rm", "-f", path],
-                timeout=30, check=False,
-            )
-            index.remove(path)
-            removed_blockers.append(path)
+            if device_delete.delete(path, reason="scrub: file blocking a planned folder"):
+                index.remove(path)
+                removed_blockers.append(path)
         except Exception as e:
             log.warning(f"[Scrub] Failed to remove blocker {path!r}: {e}")
 
@@ -117,12 +115,10 @@ def scrub_device(
     for path in zero_byte_files:
         try:
             log.warning(f"[Scrub] Removing zero-byte stub: {path}")
-            _adb_cmd(
-                ["shell", "rm", "-f", path],
-                timeout=30, check=False,
-            )
-            index.remove(path)
-            removed_stubs.append(path)
+            # Soft: stat has misreported real tracks as 0 bytes (2026-07-27), so keep a copy.
+            if device_delete.delete(path, reason="scrub: zero-byte stub"):
+                index.remove(path)
+                removed_stubs.append(path)
         except Exception as e:
             log.warning(f"[Scrub] Failed to remove stub {path!r}: {e}")
 

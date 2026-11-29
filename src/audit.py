@@ -4983,8 +4983,6 @@ class LibraryAuditor:
         If config.AUDIT_FOLDER_MODE is True, processes folders as units.
         After the main audit, performs folder consolidation to eliminate
         duplicate folders.
-        After the dedup pass, prune_during_audit() removes cross-format
-        duplicates (e.g. FLAC+MP3 pairs) discovered during the audit scan.
         """
         # Prevent Windows from sleeping or turning off the display while the
         # audit runs — long runs (3-8h) were being interrupted by system sleep.
@@ -5365,8 +5363,6 @@ class LibraryAuditor:
             self._write_state()
 
         # Release sleep prevention — also released in finally block if exception occurs
-        # MK17 B: cross-format dedup pass (prune_during_audit)
-        self.prune_during_audit()
         _release_sleep_guard()
 
         # Notify the Walkman app so it rescans its private DB.
@@ -5380,81 +5376,6 @@ class LibraryAuditor:
                 log.debug(f"  [Audit] Walkman refresh failed (non-fatal): {_wr_e}")
 
         return self.stats
-
-    def prune_during_audit(self) -> int:
-        """
-        MK17 B: cross-format dedup pass run after the main audit scan.
-        Finds tracks present as both FLAC+MP3 or M4A+MP3 and removes the
-        inferior format. Cross-format case: "9ice" or "Gongo" track present
-        in two codecs → delete the lower-ranked one per _FORMAT_PREFERENCE.
-        Returns count of files pruned.
-        """
-        import collections as _col, os as _os
-        pruned = 0
-        try:
-            from walkman_dedup import _FORMAT_PREFERENCE
-            stem_map: dict = _col.defaultdict(list)
-            for entry in getattr(self, "report", []):
-                path = getattr(entry, "device_path", None) or (
-                    entry.get("device_path") if isinstance(entry, dict) else None
-                )
-                if not path:
-                    continue
-                stem = _os.path.splitext(_os.path.basename(path))[0].lower().strip()
-                ext  = _os.path.splitext(path)[1].lower()
-                stem_map[stem].append((ext, path))
-            for stem, variants in stem_map.items():
-                if len({v[0] for v in variants}) < 2:
-                    continue
-                ranked = sorted(
-                    variants,
-                    key=lambda v: _FORMAT_PREFERENCE.index(v[0])
-                    if v[0] in _FORMAT_PREFERENCE else 99
-                )
-                best_ext = ranked[0][0]
-                for ext, path in ranked[1:]:
-                    # MK18-R3 FIX-F15: actually delete, don't just log
-                    # Approach chosen: ADB shell rm — storage-agnostic, respects _PROTECTED_PATHS
-                    norm = path.replace("\\", "/").strip()
-                    try:
-                        from walkman_dedup import _PROTECTED_PATHS as _PP, _PROTECTED_LOCK as _PL
-                        with _PL:
-                            if norm in _PP:
-                                log.info(f"  [Audit/CrossFormat] PROTECTED (just-written): {_os.path.basename(path)!r}")
-                                continue
-                    except Exception:
-                        pass
-                    log.info(
-                        f"  [Audit/CrossFormat] pruning {ext} "
-                        f"(keeping {best_ext}): {_os.path.basename(path)!r}"
-                    )
-                    if getattr(self, "dry_run", False):
-                        pruned += 1
-                        continue
-                    import subprocess as _sp18, pathlib as _pl18
-                    _adb18 = str(_pl18.Path(__file__).parent / "adb.exe") \
-                        if (_pl18.Path(__file__).parent / "adb.exe").exists() else "adb"
-                    try:
-                        _r = _sp18.run(
-                            [_adb18, "shell", f"rm -f '{path}'"],
-                            capture_output=True, text=True,
-                            encoding="utf-8", errors="replace",
-                            timeout=15, check=False,
-                        )
-                        if _r.returncode == 0:
-                            pruned += 1
-                        else:
-                            log.warning(
-                                f"  [Audit/CrossFormat] rm failed: "
-                                f"{_r.stderr.strip()[:80]}"
-                            )
-                    except Exception as _ae:
-                        log.warning(f"  [Audit/CrossFormat] ADB error: {_ae}")
-        except Exception as e:
-            log.debug(f"[Audit/prune_during_audit] {e}")
-        if pruned:
-            log.info(f"[Audit/CrossFormat] Pruned {pruned} inferior-format file(s)")
-        return pruned
 
     # -----------------------------------------------------------------------
     # Report writer

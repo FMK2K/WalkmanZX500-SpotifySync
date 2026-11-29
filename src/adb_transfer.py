@@ -772,8 +772,9 @@ def _mkdir_p(path: str, device_index=None) -> None:
         # If index says this path is a file, remove the blocker
         if device_index.is_file(path):
             log.warning(f"  [ADB] Removing blocking file before mkdir: {path}")
-            _adb_cmd(["shell", "sh", "-c", "rm -f " + _shell_quote(path)], check=False)
-            device_index.remove(path)
+            import device_delete
+            if device_delete.delete(path, reason="file blocking a folder create"):
+                device_index.remove(path)
 
     _adb_cmd(["shell", "sh", "-c", "mkdir -p " + _shell_quote(path)], check=False)
 
@@ -1408,8 +1409,8 @@ def _attempt_push_with_recovery(
                         f"  [ADB/Recovery] Removing blocking file: {blocker}  "
                         f"(legacy pre-14.9 corruption)"
                     )
-                    _rm_f(blocker)
-                    if device_index is not None:
+                    import device_delete
+                    if device_delete.delete(blocker, reason="file blocking a push") and device_index is not None:
                         device_index.remove(blocker)
                     # Recreate the directory chain after removing blocker
                     _mkdir_p(device_folder, device_index=device_index)
@@ -1956,9 +1957,10 @@ def delete_file_on_device(
                 log.debug(f"  [ADB Delete] Not found (already absent): {filename}")
                 return True
             remote_path = remote_stem
-        _rm_f(remote_path)
-        log.debug(f"  [ADB Delete] Removed: {remote_path}")
-        return True
+        import device_delete
+        ok = device_delete.delete(remote_path, hard=True, allow_protected=True, reason="delete_file_on_device")
+        log.debug(f"  [ADB Delete] {'Removed' if ok else 'NOT removed'}: {remote_path}")
+        return ok
     except Exception as e:
         log.warning(f"  [ADB Delete] Failed for {filename!r}: {e}")
         return False

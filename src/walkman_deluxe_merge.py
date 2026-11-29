@@ -40,6 +40,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import config
 import adb_transfer as adb
+import device_delete
 import walkman_dedup as wd
 import album_completeness as ac
 
@@ -249,7 +250,7 @@ def main() -> int:
                 print(f"     DEL  {mstor}/{'/'.join(mparts)}/{f['filename']}  (dup of kept '{title}')")
                 if args.execute:
                     p = adb._get_storage_path(mstor) + "/" + "/".join(list(mparts) + [f["filename"]])
-                    adb._rm_f(p)
+                    device_delete.delete(p, hard=True, reason="deluxe_merge: dup of kept copy")
                     if not adb._exists(p):
                         n_del += 1
         print()

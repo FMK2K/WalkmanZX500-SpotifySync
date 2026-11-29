@@ -63,9 +63,28 @@ needs a device test transfer before it's trusted.
   `adb_transfer._rm_f` helper (used by `walkman_album_normalize`'s hard deletes).
 - Only the `walkman_dedup` paths and the CLI batches go through a guard.
 
-**Proposal (needs approval, its own change):** one `device_delete(storage, path)` that soft-deletes into `.deleted/`,
-with every device delete routed through it, and the raw `rm` calls replaced. This is the "one guarded path" in
-the Phase 1 goal.
+**Built 2026-11-29: `src/device_delete.py`**, `delete(path, reason=..., hard=False, allow_protected=False)`.
+Soft by default (moves into `Music/.deleted/<same subfolders>`); `hard=True` is `rm -f` on one file. It refuses
+paths outside a storage root, `..`, directories, files already in `.deleted/` (unless hard), and favorited,
+playlisted or just-written files (unless `allow_protected`). Shell-quoted, never raises, and every attempt goes to
+`state/device_delete_journal.jsonl`. Tests: `tests/test_device_delete.py`.
+
+| Caller | Mode | Notes |
+|---|---|---|
+| `walkman_dedup._hard_delete` | hard | Now returns False when refused (used to report success regardless). |
+| `walkman_album_normalize` (2), `walkman_deluxe_merge` | hard | Favorites now refused by the guard too. |
+| `walkman_fav_upgrade`, `mislabel_redownload` | hard, `allow_protected` | They delete favorites on purpose and queue a re-star. |
+| `walkman_storage_rebalance` (3), `walkman_sd_migrate` (2) | hard, `allow_protected` | Moves: the source goes only after a verified copy. Fixes `json.dumps` / unescaped `'` quoting. |
+| `device_scrub` (blockers, zero-byte stubs) | **soft (changed)** | Was `rm -f` with unquoted paths. Soft because `stat` has misreported real tracks as 0 bytes. |
+| Folder-blocker removals (`adb_transfer` x2, `mtp_transfer_com`) | soft | A blocking file may be real content. |
+| `adb_transfer.delete_file_on_device` (used by reorganize, CLI dedup, audit) | hard, `allow_protected` | Behaviour kept (reorganize moves favorites). Now returns the real result. |
+
+Removed instead of routed: `LibraryAuditor.prune_during_audit`. It never ran (it read `device_path` from report
+strings), and if fixed it would have matched files by name across different albums.
+
+**Still outside the guarded path:** `walkman_promote` (own transport + journal), `wpd_transfer` batch and Windows
+MTP deletes, `device_transport` (4 classes), `walkman_dedup._soft_delete`'s COM branch, and internal temp cleanup
+(push sidecars and verify-retries in `adb_transfer`, the LocalSend inbox duplicate and test folder, the UI-dump file).
 
 ## 3. LibraryAuditor (step 3): worse than "dormant", now isolated
 

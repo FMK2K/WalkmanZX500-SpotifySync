@@ -35,6 +35,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import config
 import adb_transfer as adb
+import device_delete
 import walkman_dedup as wd
 import downloader
 import catalog_fill_download as cf
@@ -136,7 +137,7 @@ def main() -> int:
     restar = set()
     for dev, hp, prot, e in to_delete:
         if adb._exists(dev):
-            adb._rm_f(dev)
+            device_delete.delete(dev, hard=True, allow_protected=True, reason="mislabel_redownload: mislabeled")
             if not adb._exists(dev):
                 n_del += 1
                 if prot:

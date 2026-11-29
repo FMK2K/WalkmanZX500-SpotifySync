@@ -491,7 +491,8 @@ def migrate_internal_to_sd(
                 raise RuntimeError("Copy verification failed (size mismatch)")
 
             # Delete source only after verified copy
-            _adb("shell", f"rm '{src_path}'", timeout=15, check=False)
+            import device_delete
+            device_delete.delete(src_path, hard=True, allow_protected=True, reason="sd_migrate: moved to SD (verified)")
 
             # Check source is gone
             ls_out = _adb("shell", f"ls '{src_path}' 2>/dev/null", timeout=5, check=False)
@@ -518,7 +519,8 @@ def migrate_internal_to_sd(
             report.errors.append(f"{fname}: {e}")
             # Clean up any partial SD copy
             try:
-                _adb("shell", f"rm -f '{dst_path}'", timeout=5, check=False)
+                import device_delete
+                device_delete.delete(dst_path, hard=True, allow_protected=True, reason="sd_migrate: roll back partial copy")
             except Exception:
                 pass
 

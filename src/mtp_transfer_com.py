@@ -361,10 +361,9 @@ def _navigate(folder, parts: list[str], create: bool = True,
         ):
             log.warning(f"  [COM/Recovery] Removing file blocking folder create: {next_abs}")
             try:
-                from adb_transfer import _adb_cmd, _shell_quote
-                _adb_cmd(["shell", "sh", "-c", "rm -f " + _shell_quote(next_abs)],
-                         timeout=30, check=False)
-                device_index.remove(next_abs)
+                import device_delete
+                if device_delete.delete(next_abs, reason="file blocking a folder create"):
+                    device_index.remove(next_abs)
             except Exception as e:
                 log.warning(f"  [COM/Recovery] Could not remove blocker via ADB: {e}")
 

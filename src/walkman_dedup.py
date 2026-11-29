@@ -1055,23 +1055,24 @@ def _hard_delete(storage: str, parts: list, filename: str) -> bool:
             storage_path = _adb._get_storage_path(storage)
             folder = storage_path + "/" + "/".join(parts) if parts else storage_path
             remote = folder + "/" + filename
+            import device_delete
+
+            def _rm():
+                if not device_delete.delete(remote, hard=True, reason="dedup hard delete"):
+                    raise RuntimeError("device_delete refused or failed (see state/device_delete_journal.jsonl)")
             # MK37/S3: idempotent destructive op — replay-safe via UUID
             try:
                 from mk37_wiring import idempotent_destructive_op
-                _idem_result = idempotent_destructive_op(
-                    path=remote, action="delete",
-                    fn=lambda: _adb._adb_cmd(
-                        ["shell", "sh", "-c", "rm -f " + _adb._shell_quote(remote)],
-                        check=False,
-                    ),
-                )
+                _idem_result = idempotent_destructive_op(path=remote, action="delete", fn=_rm)
                 if _idem_result.get("duplicate"):
                     log.info(f"  [MK37/S3] dedup delete already executed for {filename!r}")
+                elif not _idem_result.get("executed"):
+                    return False
             except ImportError:
-                _adb._adb_cmd(
-                    ["shell", "sh", "-c", "rm -f " + _adb._shell_quote(remote)],
-                    check=False,
-                )
+                try:
+                    _rm()
+                except RuntimeError:
+                    return False
             deleted_path = remote
             # MK10 ISSUE-F: trigger MediaScanner after delete
             try:

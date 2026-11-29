@@ -42,6 +42,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import config
 import adb_transfer as adb
+import device_delete
 import walkman_dedup as wd
 
 try:
@@ -232,17 +233,17 @@ def main() -> int:
                 print(f"  ! source unreadable, skipping: {rel}/{f['filename']}")
                 continue
             if _size(dst) == src_sz:                # copy already there — just drop the source
-                _sh(f'rm -f {json.dumps(src)}', timeout=25)
+                device_delete.delete(src, hard=True, allow_protected=True, reason="rebalance: copy already on internal")
                 n_skip += 1
                 continue
             _sh(f'cp {json.dumps(src)} {json.dumps(dst)}', timeout=180)
             if _size(dst) != src_sz:
                 print(f"  ! verify failed, rolling back: {rel}/{f['filename']}")
-                _sh(f'rm -f {json.dumps(dst)}', timeout=25)
+                device_delete.delete(dst, hard=True, allow_protected=True, reason="rebalance: roll back failed copy")
                 moved_all = False
                 n_fail += 1
                 continue                           # don't abort the folder/run — just this file
-            _sh(f'rm -f {json.dumps(src)}', timeout=25)
+            device_delete.delete(src, hard=True, allow_protected=True, reason="rebalance: moved to internal (size verified)")
             n_files += 1
         if moved_all:
             _sh(f'rmdir {json.dumps(f"{sd_root}/{rel}")} 2>/dev/null', timeout=20)
