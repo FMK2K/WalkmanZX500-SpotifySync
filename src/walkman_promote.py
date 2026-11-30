@@ -798,19 +798,15 @@ class AdbDeviceOps:
                             f"&& echo OK || echo FAIL"])
         if "OK" not in (cp_out or ""):
             return False
-        rm_out = self._run(["shell", "sh", "-c",
-                            f"rm {self._quote(src)} && echo OK || echo FAIL"])
+        import device_delete
+        device_delete.delete(src, hard=True, allow_protected=True, reason="promote: cross-storage move (copied)")
         # If rm fails we still return True — the destination exists, and the
         # journal keeps a record so the operator can tidy up the source later.
-        return "OK" in (rm_out or "") or True
+        return True
 
     def delete_file(self, path: str) -> bool:
-        out = self._run(["shell", "sh", "-c",
-                         f"rm {self._quote(path)} && echo OK || echo FAIL"])
-        if "OK" in (out or ""):
-            return True
-        # Might already be gone — recheck
-        return not self._adb._exists(path)
+        import device_delete
+        return device_delete.delete(path, hard=True, allow_protected=True, reason="promote: delete")
 
     def list_dir(self, path: str) -> list:
         out = self._run(["shell", "sh", "-c",

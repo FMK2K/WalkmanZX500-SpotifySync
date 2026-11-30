@@ -206,9 +206,10 @@ class ADBTransport(DeviceTransport):
         if not self.file_exists(remote_path):
             log.debug(f"[ADB/delete] Already absent: {remote_path}")
             return False
-        self._shell(f"rm -f '{remote_path}'")
-        log.info(f"[ADB/delete] ✓ {remote_path}")
-        return True
+        import device_delete
+        ok = device_delete.delete(remote_path, hard=True, allow_protected=True, reason="device_transport: planned delete")
+        log.info(f"[ADB/delete] {'✓' if ok else 'FAILED'} {remote_path}")
+        return ok
 
     def list_files(self, remote_path: str) -> list[dict]:
         """

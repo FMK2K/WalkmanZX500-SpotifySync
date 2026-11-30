@@ -90,9 +90,22 @@ playlisted or just-written files (unless `allow_protected`). Shell-quoted, never
 Removed instead of routed: `LibraryAuditor.prune_during_audit`. It never ran (it read `device_path` from report
 strings), and if fixed it would have matched files by name across different albums.
 
-**Still outside the guarded path:** `walkman_promote` (own transport + journal), `wpd_transfer` batch and Windows
-MTP deletes, `device_transport` (4 classes), `walkman_dedup._soft_delete`'s COM branch, and internal temp cleanup
-(push sidecars and verify-retries in `adb_transfer`, the LocalSend inbox duplicate and test folder, the UI-dump file).
+**Wrap-up (2026-11-29):** `walkman_promote` (delete and cross-storage move) and `device_transport.ADBTransport.delete_file`
+now go through `device_delete` too. Three uncalled delete functions were removed from `wpd_transfer`
+(`batch_delete_files_ps` + `_batch_timeout`, `delete_files_adb`, `delete_files_wpd`, -404 lines).
+
+**Accepted exceptions (not routed, with reasons):**
+- Windows MTP / Shell deletes (`wpd_transfer.delete_file_ps`, `delete_files_single_ps`, `purge_soft_deleted*`, the COM
+  branches of `_hard_delete` / `_soft_delete`): `device_delete` is ADB-only; these are the no-ADB fallback.
+- `wpd_transfer.delete_files_adb_by_path` and `adb_move_and_delete`: one-session batch deletes for deep-clean, fed by the
+  dedup plan (which applies favorites protection). Routing them file by file would undo the batching.
+- Internal temp cleanup: push sidecars and verify-retries in `adb_transfer`, `device_transport`'s `.mk23_tmp_*` files,
+  the LocalSend inbox duplicate and test folder, the UI-dump file.
+
+**Idempotency log fixed:** the guard wrote `.mk37_idempotency.jsonl` to the launch folder, and the startup purge
+couldn't parse the `<ts> OPERATION_EXECUTED {json}` lines, so nothing was ever purged. Operation IDs are path-based,
+so a path deleted once could never be deleted again (silently "already executed"). The log now lives in `state/`
+and records older than 7 days are purged at startup.
 
 ## 3. LibraryAuditor (step 3): worse than "dormant", now isolated
 

@@ -41,8 +41,14 @@ So `main` currently holds untested work.
 
 ## Phase 1 — Pay down our own debt (the flaw no feature will fix)
 
-**Started 2026-11-29.** Audit done (`docs/planning/phase1_audit.md`); LibraryAuditor isolated (folder passes gated
-off, FULL PIPELINE confirm). Tier A / tier B cuts and the single `device_delete` path await approval.
+**PHASE 1 DONE (2026-11-29).** Details in `docs/planning/phase1_audit.md`.
+- Code: about -6,900 src lines (tier A -3,408, tier B -2,998, dead auditor prune -75, dead `wpd_transfer` deletes -404).
+- One guarded delete path, `device_delete`, for ADB deletes; the remaining exceptions are listed with reasons.
+- LibraryAuditor folder passes gated off; FULL PIPELINE asks first and refuses under Dry-run.
+- Transfers verified by size + SHA-256 on the storage actually written (fixes internal-storage checks).
+- Tests: no newly failing tests across every step.
+- **Carried into Phase 2:** a 5-minute on-device check of `device_delete` (one soft delete into `.deleted/`) and of
+  transfer verification on both storages. The Walkman was not connected at wrap-up.
 
 - [ ] Run `/ponytail-audit` over the safety layers (`mk34_*` to `mk39_*`, `mk15_*`, ~10k lines). List each one as
       **keep** (it guards a real delete or write path), **merge**, or **delete** (never called, or duplicates another).

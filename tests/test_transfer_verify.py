@@ -80,6 +80,20 @@ def test_wrapper_reports_verify_failure(song, device):
     assert r["accepted"] and not r["completed"] and r["effective_tier"] == "ABSENT"
 
 
+def test_idempotency_purge_reads_real_log_format(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta
+    log = tmp_path / "idem.jsonl"
+    old = (datetime.now() - timedelta(days=30)).isoformat()
+    new = datetime.now().isoformat()
+    log.write_text(f'{old} OPERATION_EXECUTED {{"operation_uuid": "op_a"}}\n'
+                   f'{new} OPERATION_EXECUTED {{"operation_uuid": "op_b"}}\n'
+                   'garbage line\n', encoding="utf-8")
+    monkeypatch.setattr(w, "_CRASH_RECOVERY_DONE", False)
+    assert w.reconcile_crash_state(idem_log=log) == {"idempotency_purged": 1}
+    kept = log.read_text(encoding="utf-8")
+    assert "op_a" not in kept and "op_b" in kept and "garbage line" in kept
+
+
 def test_wrapper_transport_failure(song, device):
     r = w.transfer_via_legacy_with_quorum(lambda **kw: False, source_local_path="x", device_relpath="y")
     assert not r["completed"] and r["effective_tier"] == "UNTRUSTED" and device["cmds"] == []

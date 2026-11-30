@@ -907,8 +907,7 @@ def idempotent_destructive_op(
     try:
         guard = get_guard()
     except RuntimeError:
-        from pathlib import Path as _Path
-        initialize_global_guard(audit_log_path=_Path(".mk37_idempotency.jsonl"))
+        initialize_global_guard(audit_log_path=Path(__file__).resolve().parent.parent / "state" / ".mk37_idempotency.jsonl")
         guard = get_guard()
 
     try:
@@ -1233,7 +1232,8 @@ def is_provider_available(name: str) -> bool:
 _CRASH_RECOVERY_DONE = False
 
 
-def reconcile_crash_state(*, idempotency_max_age_days: int = 7) -> Dict[str, int]:
+def reconcile_crash_state(*, idempotency_max_age_days: int = 7,
+                          idem_log: Optional[Path] = None) -> Dict[str, int]:
     """
     Board MK37.1-4: startup cleanup. Purges idempotency records older than the cutoff.
     Returns {"idempotency_purged": n}; takes a no-op fast path ({"skipped": 1}) once done.
@@ -1245,20 +1245,26 @@ def reconcile_crash_state(*, idempotency_max_age_days: int = 7) -> Dict[str, int
     counts = {"idempotency_purged": 0}
     try:
         import json as _json
-        idem_log = Path(__file__).resolve().parent.parent / "state" / ".mk37_idempotency.jsonl"
+        idem_log = idem_log or Path(__file__).resolve().parent.parent / "state" / ".mk37_idempotency.jsonl"
         if idem_log.exists():
             cutoff = time.time() - idempotency_max_age_days * 86400.0
             kept, purged = [], 0
+            from datetime import datetime as _dt
             with open(idem_log, encoding="utf-8") as fh:
                 for line in fh:
                     try:
-                        rec = _json.loads(line)
-                        if rec.get("timestamp", rec.get("ts", cutoff)) >= cutoff:
-                            kept.append(line)
-                        else:
-                            purged += 1
-                    except Exception:
-                        kept.append(line)   # don't drop unparseable
+                        # mk15_idempotency writes "<iso-ts> OPERATION_EXECUTED {json}"
+                        ts = _dt.fromisoformat(line.split(" ", 1)[0]).timestamp()
+                    except ValueError:
+                        try:
+                            rec = _json.loads(line)
+                            ts = rec.get("timestamp", rec.get("ts", cutoff))
+                        except Exception:
+                            ts = cutoff     # don't drop unparseable
+                    if ts >= cutoff:
+                        kept.append(line)
+                    else:
+                        purged += 1
             if purged:
                 with open(idem_log, "w", encoding="utf-8") as fh:
                     fh.writelines(kept)
