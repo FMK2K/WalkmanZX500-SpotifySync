@@ -83,9 +83,10 @@ def test_library_views():
     rows = [{"title": "T", "artist": "A", "album": "X", "ext": ".flac", "duration_minsec": "3:00"},
             {"title": "U", "artist": "A", "album": "X", "ext": ".mp3"},
             {"title": "V", "artist": "B", "album": "Y", "ext": ".mp3"}]
-    assert li.counts(rows) == {"All Songs": 3, "Albums": 2, "Artists": 2, "Lossless": 1}
+    rows[0].update(codec="flac", bits=24, rate=96000)
+    assert li.counts(rows) == {"All Songs": 3, "Albums": 2, "Artists": 2, "Hi-Res": 1}
     assert li.albums(rows)[0] == ("X", "A", 2, "FLAC/MP3")
-    assert len(li.songs(rows, lossless_only=True)) == 1
+    assert [s[3] for s in li.songs(rows, hires_only=True)] == ["FLAC 24/96"]
 
 
 def test_dedup_never_flags_same_title_different_track():

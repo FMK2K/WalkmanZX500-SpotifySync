@@ -61,7 +61,7 @@ with tempfile.TemporaryDirectory() as tmp:
     snap_path.write_text(json.dumps(fake_snap), encoding="utf-8")
     out_path.write_text(json.dumps({"pre-existing": "real data"}), encoding="utf-8")
     with mock.patch.object(wts, "SNAPSHOT", snap_path), \
-         mock.patch.object(wts, "OUT", out_path), \
+         mock.patch.object(wts, "OUT", out_path), mock.patch.object(wts, "DB", tmp_dir / "t.db"), \
          mock.patch.object(wts, "scan_track",
                             side_effect=lambda t, d: (t["_data"], dict(ERROR_RESULT))):
         try:
@@ -79,7 +79,7 @@ with tempfile.TemporaryDirectory() as tmp:
         return t["_data"], dict(ERROR_RESULT) if idx < 2 else dict(GOOD_RESULT)
 
     with mock.patch.object(wts, "SNAPSHOT", snap_path), \
-         mock.patch.object(wts, "OUT", out_path), \
+         mock.patch.object(wts, "OUT", out_path), mock.patch.object(wts, "DB", tmp_dir / "t.db"), \
          mock.patch.object(wts, "scan_track", side_effect=_mostly_good):
         wts.main()  # should not raise
     written = json.loads(out_path.read_text(encoding="utf-8"))
@@ -94,7 +94,7 @@ with tempfile.TemporaryDirectory() as tmp:
         return t["_data"], dict(ERROR_RESULT) if idx < 10 else dict(GOOD_RESULT)
 
     with mock.patch.object(wts, "SNAPSHOT", snap_path), \
-         mock.patch.object(wts, "OUT", out_path), \
+         mock.patch.object(wts, "OUT", out_path), mock.patch.object(wts, "DB", tmp_dir / "t.db"), \
          mock.patch.object(wts, "scan_track", side_effect=_half_half):
         wts.main()
     written = json.loads(out_path.read_text(encoding="utf-8"))

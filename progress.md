@@ -5861,3 +5861,27 @@ ffprobe broken on this machine (shared library error); ffmpeg and ffplay work.
 - **Tier B done (user-approved):** removed mk35_capability, mk36_capability_store, mk37_2_renewal, mk37_2_resource_coupling, mk35_trust, mk38_1_quorum_dominance, mk36_trust_graph, mk36_lifecycle; begin/end_sync_pass + get_pass_capability; reconcile_crash_state keeps only the idempotency purge. transfer_via_legacy_with_quorum = copy + _verify_on_device (size + SHA-256 if available, else size) on the copy's storage_name. FIXED: callers never passed device_root, so verification always looked under /storage/4A21-0000 -> internal-storage transfers were checked on the SD card. src -2,998 net, tests -1,473 net (+10 test_transfer_verify). Suite: 787 passed / 647 failed / 28 errors; 0 newly failing (the -1 failure is the always-failing mk36 snapshot_lineage test, deleted with its file). NOT device-tested.
 - Open, noticed: idempotency guard writes .mk37_idempotency.jsonl to the CWD while the startup purge reads state/.mk37_idempotency.jsonl.
 - **Phase 1 wrap-up:** routed walkman_promote (delete + cross-storage move) and device_transport.ADBTransport.delete_file through device_delete; removed dead wpd_transfer.batch_delete_files_ps/_batch_timeout/delete_files_adb/delete_files_wpd (-404). Fixed idempotency log: guard now writes state/.mk37_idempotency.jsonl (was CWD) and the startup purge parses the real "<ts> OPERATION_EXECUTED {json}" format (it never purged anything before; path-based op IDs meant a path deleted once was silently skipped forever). PHASE 1 DONE. Device check of device_delete + transfer verify pending (Walkman not connected at wrap-up; one idle peer session).
+
+## Session: 2026-11-29 (cont.) — Beyond-both Phases 2 to 6
+
+**What was done**
+- Phase 1 carry-over on the device: transfer verify SHA256 on SD + internal, MISMATCH caught; soft delete into
+  `.deleted/` + journal line; refusals (already in .deleted, directory) work; test files cleaned up.
+- Phase 2: header facts (codec/bits/rate/bitrate/art) in `walkman_tag_scan` -> `sync_state.media_info`;
+  incremental by MediaStore `_size` + `date_modified`; Hi-Res page. 1,419 Hi-Res of 11,701; spot check 4/4.
+  Bug found: tag scan pointed at `src/` since the Sept reorg and never ran.
+- Phase 3: album grid (3,360 cached covers), artist drill-down, global search, inspector, Library/Operator
+  modes, tool panel deferred to after first paint (startup 9-10 s -> ~7.6 s; target 3 s NOT met).
+- Phase 4: `tag_edit.py` (pull/edit/safe-push/verify), lookup picker, `plan_edit.py` playlist editor +
+  favorites queue. Device round trip on a generated test file: SHA-256 verified, cleaned up.
+- Phase 5: Lyrics.ovh fallback + offset, backup `--only` + restore space check, trim preview.
+- Phase 6: skin M3-M5 + `walkman_skin_index.py`; built, installed, running, no crash. On-screen check not
+  done: the Walkman is PIN-locked (did not try to bypass).
+
+**What was tested**
+- New tests: test_library_quality (13), test_tag_edit (9), test_phase5_parity (7). Full per-file suite
+  run with `ANDROID_SERIAL` set to a bogus serial so no test can reach the device.
+
+**Errors encountered**
+- MediaStore's audio view has no `size` column on Android 9; it is `_size`.
+- Screen-grab screenshots captured the browser in front; fixed by making the GUI topmost for the walk.

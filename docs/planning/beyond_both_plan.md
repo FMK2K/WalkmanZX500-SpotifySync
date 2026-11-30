@@ -1,6 +1,7 @@
 # Better Than Both — plan to close our flaws and gaps
 
-**Status:** Phase 0 done (2026-11-29). Phases 1 to 6 are drafts; each stays plan-only until it is approved.
+**Status:** Phases 0 to 6 done (2026-11-29). Open items: GUI startup over target (Phase 3), the skin's
+on-screen check and the Sony rescan of a tag edit (both need the user at the Walkman).
 
 **Basis:** `docs/planning/walkman_studio_comparison.md` (2026-11-29).
 
@@ -61,6 +62,22 @@ So `main` currently holds untested work.
 
 ## Phase 2 — Real library data (fixes the fake Hi-Res page)
 
+**PHASE 2 DONE (2026-11-29).**
+- Extended `walkman_tag_scan.py` (no new scanner): it also reads codec, bit depth, sample rate, bitrate
+  and art presence from each 512 KB head. FLAC STREAMINFO and PICTURE blocks are parsed by hand, because
+  mutagen refuses a head where the cover runs past the cut. Results go to a new `media_info` table in
+  the `sync_state` DB. Fixed on the way: the scanner read `src/walkman_snapshot.json` since the September
+  reorg, so it had never run since then.
+- Incremental: `walkman_tree_gen` now also records `_size` + `date_modified` from MediaStore; a file is
+  re-read only when either changes.
+- Timing (200 files): 0.06 s per file at 512 KB, 0.04 s at 64 KB (64 KB cuts covers off, so 512 KB stays).
+  Full first scan of 11,701 files: about 11 minutes. Unchanged rescan: 0 files, under a second.
+- Result: quality known for 11,689 of 11,701 tracks. **1,419 Hi-Res FLACs** (887 at 24/44.1, 339 at 24/48,
+  25 at 24/88.2, 166 at 24/96, 2 at 24/192); 2,161 FLACs are 16/44.1. Spot check of 4 random files against a
+  full-file read: 4/4 match.
+- GUI: "Lossless" page replaced by **Hi-Res** (lossless and over 16-bit or over 48 kHz), Format column
+  shows quality (`FLAC 24/96`, `MP3 320k`), search filters on it, "Scan quality" button.
+
 - [ ] Add codec, bit depth, sample rate, bitrate and art-present to the device snapshot.
   - The cheap route: pull only the first ~64 KB of each file (header plus tags) and parse it with mutagen on the PC.
   - Time it on 200 files before committing to the full 11,841.
@@ -75,6 +92,18 @@ So `main` currently holds untested work.
 
 ## Phase 3 — A library people browse, not a console
 
+**PHASE 3 DONE (2026-11-29), one target missed.**
+- Album grid: covers cached by the same header scan (`state/thumbs/`, one 160 px JPEG per album folder;
+  3,360 covers, 507 folders without art). Only the tiles in view are drawn.
+- Artists: double-click opens their albums. Global search box in the sidebar (artists, albums, songs).
+- Inspector: tags, quality, storage, cover-art status, favorite + playlists (from the favorites/playlists
+  plan), and the Walkman Skin cassette colour for the album.
+- Library mode (default, 9 pages) and Operator mode (all 20), remembered in `state/gui_prefs.json`.
+- Startup: the tool panel is now built just after the first paint. Measured today: last commit 9-10 s,
+  now about 7.6 s to first paint. **Target (under 3 s) not met**; the rest is CustomTkinter drawing its
+  rounded widgets. Next step if it matters: plain tk widgets in the dock and Overview.
+- Browsing never touches the device. Screenshot pass of every page: 0 errors.
+
 - [ ] **Album grid:** thumbnails pulled from the embedded art during the Phase 2 header read and cached in
       `state/thumbs/`. Lazy-load them and keep the GUI responsive.
 - [ ] **Artist view** with drill-down to albums. **Global search** across songs, albums and artists.
@@ -86,6 +115,19 @@ So `main` currently holds untested work.
 - **Done when:** browsing never touches the device, and a screenshot pass of every page has been reviewed.
 
 ## Phase 4 — Hands-on control (their biggest advantage)
+
+**PHASE 4 DONE (2026-11-29).** `src/tag_edit.py`, `src/plan_edit.py`, dialogs in `main.py`.
+- Tag sheet (track or album): only changed fields are written; genre fill-only unless "Overwrite existing
+  genre" is ticked; renumber 1..N; cover by file pick (drag-and-drop skipped: Tk has no native DnD).
+  Each file: pull to temp, edit, `copy_file_to_device(overwrite=True)` (sidecar push + verify + swap),
+  then size + SHA-256 check. MP3 stays ID3 v2.3; covers go through `cover_art` (baseline JPEG).
+- Lookup picker: Deezer + MusicBrainz/Cover Art Archive candidates; nothing applies until picked.
+- Playlist editor over the favorites/playlists plan: add, reorder, to top, remove, remove repeats,
+  save (+ .bak), send as .m3u8 through the existing import path.
+- Favorites: queue/unqueue in the plan; the favorites run stars it. It never un-stars (the star is a
+  toggle the tool only turns on), so unqueue says so.
+- Device round trip on a generated test file in a test folder: edit verified by SHA-256, test file deleted.
+  Not done: the Sony app's own "Update database" rescan (the user does that on the Walkman).
 
 - [ ] **Tag sheet** for one song or a whole album: edit title, artist, album, album artist, track/disc, year and
       genre; renumber; replace the cover by drag-and-drop or file pick. Writes go through `mk39_tag_write_gate` and
@@ -102,6 +144,15 @@ So `main` currently holds untested work.
 - **Done when:** a single-track edit round-trips (edit, push, the Sony app rescan shows it) on one test album.
 
 ## Phase 5 — Small parity items (only the ones that earn their place)
+
+**PHASE 5 DONE (2026-11-29).**
+- Lyrics: Lyrics.ovh (plain text) after an LRCLIB miss; timing offset in the lyrics window (remembered)
+  and `config.LYRICS_OFFSET_MS` for pipeline-written .lrc files.
+- Backup: `--only "<artist or album>"` for backup and restore; restore checks free space (200 MB
+  headroom) per storage and pushes nothing there if short.
+- Push presets: already covered: Link Sync's "MP3 320 kbps" format encodes lossless down. No new code.
+  Found: that encode uses `-vn`, which drops the embedded cover (the cover-fill stage puts one back later).
+- Trim: "Preview the cut first?" plays just that span (`device_media.play(path, start, end)`).
 
 - [ ] **Lyrics:** add Lyrics.ovh as a fallback after LRCLIB, plus a global timing offset (+/- ms) for synced lyrics
       that start early or late.
@@ -132,6 +183,16 @@ So `main` currently holds untested work.
     A "buy on Bandcamp" link in the inspector (Phase 3) would cost almost nothing, if wanted.
 
 ## Phase 6 — The part neither has: close the loop on the device
+
+**PHASE 6 DONE in code (2026-11-29); on-screen check pending (the Walkman is PIN-locked).**
+- M3: the skin keeps its own clock (Sony reports position 0), the tape winds left to right, reels spin at
+  constant tape speed, pause eases to a stop. M4: prev / play-pause / next (hidden if the session lacks
+  the action), volume slider, HR badge, favorite star, playlist line, spin-only without a duration.
+  M5: shell colour crossfade, sweeping sheen while playing, seeded glitter (~1 in 7 albums), tilt parallax.
+- PC side: `walkman_skin_index.py` pushes quality/favorite/playlists for 11,154 tracks to the app's own
+  files folder (no storage permission needed). The PC inspector shows the same shell colour and opacity
+  (`library_index.cassette_identity`, a port of Java's `String.hashCode` + `Random`).
+- Built, installed, launched: process runs, no crash in logcat. Not yet seen on screen.
 
 **Runs alongside Phases 2 to 4** (decided 2026-11-29). The skin is Android code in `android/walkman_skin/` and shares
 nothing with the Python GUI work except the album-colour seed below, so the two tracks don't block each other.

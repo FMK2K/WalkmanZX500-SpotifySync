@@ -461,6 +461,9 @@ LOCALSEND_ENABLED = False
 # posture as LOCALSEND_ENABLED before it. See lyrics_fetch.py.
 LYRICS_ENABLED = False
 LYRICS_REQUEST_TIMEOUT_S = 10
+# Shift every synced-lyrics timestamp by this many ms when writing .lrc files
+# (positive = lines appear later). The GUI lyrics window has its own, remembered value.
+LYRICS_OFFSET_MS = 0
 
 # ---------------------------------------------------------------------------
 # Self-hosted discovery via ListenBrainz — Task 13, 2026-07-18

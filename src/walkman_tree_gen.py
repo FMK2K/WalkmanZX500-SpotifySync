@@ -1,7 +1,7 @@
 import subprocess, json, re, sys
 from pathlib import Path
 
-PROJECTION = "_id,_data,title,artist,album,album_artist,year,track,duration,mime_type"
+PROJECTION = "_id,_data,title,artist,album,album_artist,year,track,duration,mime_type,_size,date_modified"
 OUT = Path(__file__).resolve().parent.parent / "state" / "walkman_snapshot.json"
 
 

@@ -132,6 +132,20 @@ CREATE TABLE IF NOT EXISTS sync_intent (
 CREATE INDEX IF NOT EXISTS idx_sync_intent_orphaned
     ON sync_intent (completed_at) WHERE completed_at IS NULL;
 
+-- Phase 2: audio header facts per device file (walkman_tag_scan). size+mtime
+-- decide whether a rescan needs to re-read the file.
+CREATE TABLE IF NOT EXISTS media_info (
+    path       TEXT PRIMARY KEY,
+    size       INTEGER,
+    mtime      INTEGER,
+    codec      TEXT,
+    bits       INTEGER,
+    rate       INTEGER,
+    bitrate    INTEGER,
+    has_art    INTEGER,
+    scanned_at INTEGER
+);
+
 CREATE INDEX IF NOT EXISTS idx_files_status         ON files(status);
 CREATE INDEX IF NOT EXISTS idx_files_failure_count  ON files(failure_count);
 CREATE INDEX IF NOT EXISTS idx_files_last_failure   ON files(last_failure_at);
@@ -292,6 +306,37 @@ def open_db(path: pathlib.Path | str | None = None) -> None:
                     log.info(f"  [sync_state] Migrated {migrated} entries from {legacy.name}")
                 except Exception as e:
                     log.warning(f"  [sync_state] Migration failed: {e}")
+
+
+MEDIA_COLS = ("path", "size", "mtime", "codec", "bits", "rate", "bitrate", "has_art", "scanned_at")
+
+
+def _media_path(db=None) -> pathlib.Path:
+    return pathlib.Path(db or getattr(config, "SYNC_STATE_DB", config.BASE_DIR / ".sync_state.db"))
+
+
+def save_media_info(rows: list, db=None) -> None:
+    """Upsert media_info rows (dicts keyed by MEDIA_COLS). Own connection: no open_db() side effects."""
+    from contextlib import closing
+    with closing(sqlite3.connect(str(_media_path(db)), timeout=30)) as c, c:
+        c.executescript(_SCHEMA)
+        c.executemany(f"INSERT OR REPLACE INTO media_info VALUES ({','.join('?' * len(MEDIA_COLS))})",
+                      [tuple(r.get(k) for k in MEDIA_COLS) for r in rows])
+
+
+def load_media_info(db=None) -> dict:
+    """{device path: row dict}, read-only. {} when the DB or table doesn't exist yet."""
+    try:
+        c = sqlite3.connect(f"file:{_media_path(db).as_posix()}?mode=ro", uri=True)
+    except sqlite3.Error:
+        return {}
+    try:
+        c.row_factory = sqlite3.Row
+        return {r["path"]: dict(r) for r in c.execute("SELECT * FROM media_info")}
+    except sqlite3.Error:
+        return {}
+    finally:
+        c.close()
 
 
 def close_db() -> None:

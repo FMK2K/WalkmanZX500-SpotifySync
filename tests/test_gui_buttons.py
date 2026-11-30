@@ -12,6 +12,7 @@ def app():
     # One window, like the real app: a second Tk in this process intermittently fails to init.
     import main
     window = main.App()
+    window._ensure_tools()   # tool pages build just after first paint; build them now
     yield window
     window.destroy()
 

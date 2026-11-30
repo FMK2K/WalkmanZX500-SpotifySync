@@ -93,6 +93,8 @@ import config
 import device_media
 import format_target
 import library_index
+import plan_edit
+import tag_edit
 
 
 # ---------------------------------------------------------------------------
@@ -513,7 +515,7 @@ HOVER     = "#2A2B31"
 # Sidebar: group -> pages. Library pages read the saved snapshot only.
 NAV = {
     "Device":    ["Overview", "Connection"],
-    "Library":   ["All Songs", "Albums", "Artists", "Lossless", "Sync & Pipeline",
+    "Library":   ["Search", "All Songs", "Albums", "Artists", "Hi-Res", "Sync & Pipeline",
                   "Curation Stages", "Duplicates", "Favorites & Playlists", "Completeness"],
     "Downloads": ["Spotify Link", "Batch Rebuild", "Album Promotion"],
     "Tools":     ["Genre", "Reports & Logs", "Backup & Restore", "Cache & Maintenance", "Settings"],
@@ -522,9 +524,16 @@ LIBRARY_VIEWS = {
     "All Songs": (("Title", "Artist", "Album", "Format", "Time"), library_index.songs),
     "Albums":    (("Album", "Artist", "Tracks", "Format"), library_index.albums),
     "Artists":   (("Artist", "Albums", "Tracks"), library_index.artists),
-    "Lossless":  (("Title", "Artist", "Album", "Format", "Time"),
-                  lambda rows: library_index.songs(rows, lossless_only=True)),
+    "Hi-Res":    (("Title", "Artist", "Album", "Format", "Time"),
+                  lambda rows: library_index.songs(rows, hires_only=True)),
+    "Search":    (("Type", "Name", "Detail"),
+                  lambda rows: library_index.search(rows, library_index_search["q"])),
 }
+library_index_search = {"q": ""}   # the sidebar's global search text
+# Library mode (default) shows only these; Operator mode shows every page.
+LIBRARY_MODE_PAGES = {"Overview", "Search", "All Songs", "Albums", "Artists", "Hi-Res",
+                      "Favorites & Playlists", "Backup & Restore", "Settings"}
+GUI_PREFS = config.STATE_DIR / "gui_prefs.json"
 # Tool section label text -> the page it lives on.
 SECTION_PAGES = {
     "Spotify Link Sync": "Spotify Link", "Cache Management": "Cache & Maintenance",
@@ -600,6 +609,9 @@ class App(ctk.CTk):
                         bordercolor=BG_MAIN, lightcolor=BG_BTN, darkcolor=BG_BTN, arrowsize=0)
         self.bind_all("<MouseWheel>", self._page_wheel, add="+")
         self._library = library_index.load()
+        self._page_search, self._thumbs, self._members_cache = {}, {}, None
+        self._global_q = tk.StringVar()
+        self._mode = self._pref("mode", "library")
 
         self._sidebar = ctk.CTkScrollableFrame(self, width=232, corner_radius=0, fg_color=BG_HEADER,
                                                scrollbar_button_color=BG_HEADER,
@@ -623,8 +635,27 @@ class App(ctk.CTk):
         self._build_overview(self._bodies["Overview"])
         self._build_pipeline(self._bodies["Sync & Pipeline"])
         self._build_backup(self._bodies["Backup & Restore"])
-        self._build_tools_panel()
+        self._tools_built = False
         self._show_page("Overview")
+        # Phase 3: the ~100 tool rows are built just after the window first paints
+        # (or at once if a tool page is opened sooner), not before it appears.
+        self.after(50, self._ensure_tools)
+
+    def _ensure_tools(self):
+        if self._tools_built:
+            return
+        self._tools_built = True
+        self._build_tools_panel()
+        card = self._card(self._bodies["Favorites & Playlists"], "Playlist editor")
+        tk.Label(card, text="Open a playlist, add from the library, reorder, remove repeats, then save and send "
+                 "it to the Walkman (imported on its next 'Update database').", bg=BG_PANEL, fg=FG_GREY,
+                 font=("Segoe UI", 9), wraplength=700, justify="left").pack(anchor="w", padx=14)
+        row = tk.Frame(card, bg=BG_PANEL)
+        row.pack(anchor="w", padx=14, pady=(6, 12))
+        self._button(row, "Open playlist editor...", self._playlist_editor, width=180).pack(side="left")
+        self._button(row, "Send Hi-Res / favorites info to Walkman Skin", lambda: self._run_tool_script(
+            ["walkman_skin_index.py"], "Walkman Skin index (writes one small file to the skin app)"),
+            width=320).pack(side="left", padx=6)
 
     def _scroll_page(self, name):
         # ponytail: native canvas scroll, one CTkScrollableFrame per page cost seconds of startup
@@ -667,11 +698,33 @@ class App(ctk.CTk):
 
     # ── Sidebar ─────────────────────────────────────────────────────────────
 
+    def _set_mode(self, mode):
+        self._mode = self._pref("mode", mode, save=True)
+        for w in self._sidebar.winfo_children():
+            w.destroy()
+        self._nav.clear()
+        self._build_sidebar()
+        now, self._page_now = self._page_now, None
+        if now:
+            self._pages[now].pack_forget()
+        self._show_page(now if now in self._nav else "Overview")
+
     def _build_sidebar(self):
         tk.Label(self._sidebar, text="Walkman Sync", bg=BG_HEADER, fg=FG_WHITE,
                  font=("Segoe UI", 14, "bold")).pack(anchor="w", padx=8, pady=(10, 4))
+        q = ctk.CTkEntry(self._sidebar, textvariable=self._global_q, height=30,
+                         placeholder_text="Search the library", fg_color=BG_DARK, border_color=BORDER)
+        q.pack(fill="x", padx=8, pady=(2, 4))
+        q.bind("<Return>", self._global_search)
+        operator = self._mode == "operator"
+        self._button(self._sidebar, "Switch to Library mode" if operator else "Switch to Operator mode",
+                     lambda: self._set_mode("library" if operator else "operator")
+                     ).pack(fill="x", padx=8, pady=(0, 4))
         pills = library_index.counts(self._library)
         for group, pages in NAV.items():
+            pages = [p for p in pages if operator or p in LIBRARY_MODE_PAGES]
+            if not pages:
+                continue
             tk.Label(self._sidebar, text=group, bg=BG_HEADER, fg=FG_GREY,
                      font=("Segoe UI", 9, "bold")).pack(anchor="w", padx=8, pady=(10, 2))
             for name in pages:
@@ -688,11 +741,15 @@ class App(ctk.CTk):
     def _show_page(self, name):
         if self._page_now:
             self._pages[self._page_now].pack_forget()
-            self._nav[self._page_now].configure(bg=BG_HEADER)
+            if self._page_now in self._nav:
+                self._nav[self._page_now].configure(bg=BG_HEADER)
         if name in LIBRARY_VIEWS and not self._pages[name].winfo_children():
             self._build_library_page(name)
+        elif name != "Overview" and not getattr(self, "_tools_built", True):
+            self._ensure_tools()
         self._pages[name].pack(expand=True, fill="both", padx=24, pady=(18, 10))
-        self._nav[name].configure(bg=BG_BTN)
+        if name in self._nav:   # an Operator page opened from a link while in Library mode
+            self._nav[name].configure(bg=BG_BTN)
         self._page_now = name
 
     # ── Bottom dock: current job, stats, cancel, live log ───────────────────
@@ -919,13 +976,20 @@ class App(ctk.CTk):
         top.pack(fill="x", pady=(0, 10))
         tk.Label(top, text=name, bg=BG_MAIN, fg=FG_WHITE,
                  font=("Segoe UI", 18, "bold")).pack(side="left")
-        tk.Label(top, text=f"{len(rows):,}, from snapshot {library_index.age()}", bg=BG_MAIN,
+        info = f"{len(rows):,}, from snapshot {library_index.age()}"
+        if name == "Hi-Res":   # only as complete as the header scan
+            info += f"  ·  scanned {library_index.scanned(self._library):,}/{len(self._library):,}"
+        tk.Label(top, text=info, bg=BG_MAIN,
                  fg=FG_GREY, font=("Segoe UI", 10)).pack(side="left", padx=12)
-        search = ctk.CTkEntry(top, width=280, height=34, placeholder_text="Search",
+        search = ctk.CTkEntry(top, width=280, height=34, placeholder_text="Search (title, artist, FLAC 24/96, 320k...)",
                               fg_color=BG_DARK, border_color=BORDER)
         search.pack(side="right")
         self._button(top, "Reload", lambda: self._reload_library(name), width=72).pack(side="right", padx=6)
         self._button(top, "Refresh library", self._refresh_library, width=120).pack(side="right")
+        if name == "Hi-Res":
+            self._button(top, "Scan quality", lambda: self._run_tool_script(
+                ["walkman_tag_scan.py"], "Read file headers (read-only; only new or changed files)"),
+                width=110).pack(side="right", padx=6)
 
         tracks = "Title" in columns
         if tracks:
@@ -939,6 +1003,15 @@ class App(ctk.CTk):
 
         body = tk.Frame(page, bg=BG_MAIN)
         body.pack(expand=True, fill="both")
+        inspector = tk.Frame(body, bg=BG_PANEL, width=320)
+        inspector.pack(side="right", fill="y", padx=(10, 0))
+        inspector.pack_propagate(False)
+        self._show_inspector(inspector, [("", "Select an item to see its details.")])
+        if name == "Albums":
+            fill = self._build_album_grid(body, rows, search, inspector)
+            search.bind("<KeyRelease>", fill)
+            self._page_search[name] = (search, fill)
+            return
         tree = ttk.Treeview(body, columns=columns, show="headings", style="Studio.Treeview")
         bar = ttk.Scrollbar(body, orient="vertical", command=tree.yview)
         tree.configure(yscrollcommand=bar.set)
@@ -957,19 +1030,427 @@ class App(ctk.CTk):
             fill()
 
         for i, col in enumerate(columns):
-            short = col in ("Format", "Time", "Tracks", "Albums")
+            short = col in ("Format", "Time", "Tracks", "Albums", "Type")
             tree.heading(col, text=col, anchor="w", command=lambda i=i: sort_by(i))
-            tree.column(col, width=90 if short else 300, stretch=not short, anchor="w")
+            tree.column(col, width=110 if short else 300, stretch=not short, anchor="w")
         search.bind("<KeyRelease>", fill)
+        self._page_search[name] = (search, fill)
+
+        def on_select(_=None):
+            sel = tree.selection()
+            if not sel:
+                return
+            v = tree.item(sel[0], "values")
+            if tracks:
+                r = library_index.find(self._library, v[5])
+                if r:
+                    fav = plan_edit.is_favorite(plan_edit.load(), r)
+                    self._show_inspector(inspector, library_index.inspect(r, self._members()), actions=[
+                        ("Edit tags...", lambda: self._tag_sheet([r])),
+                        ("Add to playlist...", lambda: self._playlist_editor(add_row=r)),
+                        ("Remove from favorites queue" if fav else "★  Queue as favorite",
+                         lambda: self._toggle_favorite(r, on_select))])
+            elif name == "Artists":
+                self._show_inspector(inspector, [("Artist", v[0]), ("Albums", v[1]), ("Tracks", v[2]),
+                                                 ("", "Double-click to open their albums.")])
+        tree.bind("<<TreeviewSelect>>", on_select)
         if tracks:
             tree.bind("<Double-1>", lambda e: self._play_selected(tree))
+        elif name == "Artists":
+            tree.bind("<Double-1>", lambda e: tree.selection() and
+                      self._goto("Albums", tree.item(tree.selection()[0], "values")[0]))
+        elif name == "Search":
+            def open_hit(_=None):
+                if tree.selection():
+                    kind, label, _d = tree.item(tree.selection()[0], "values")
+                    self._goto("Albums" if kind == "Artist" else "All Songs", label)
+            tree.bind("<Double-1>", open_hit)
         fill()
+
+    # ── Phase 3: inspector, album grid, drill-down, global search ───────────
+
+    def _members(self):
+        if self._members_cache is None:
+            self._members_cache = library_index.memberships()
+        return self._members_cache
+
+    def _show_inspector(self, panel, pairs, actions=()):
+        for w in panel.winfo_children():
+            w.destroy()
+        tk.Label(panel, text="Inspector", bg=BG_PANEL, fg=FG_GREY,
+                 font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=14, pady=(12, 6))
+        for text, cmd in actions:
+            self._button(panel, text, cmd).pack(fill="x", padx=14, pady=(0, 4))
+        for label, value in pairs:
+            if label:
+                tk.Label(panel, text=label, bg=BG_PANEL, fg=FG_GREY,
+                         font=("Segoe UI", 8, "bold")).pack(anchor="w", padx=14, pady=(6, 0))
+            if label == "Cassette" and value:   # the Walkman Skin's shell for this album
+                tint, alpha = value
+                row = tk.Frame(panel, bg=BG_PANEL)
+                row.pack(anchor="w", padx=14)
+                tk.Label(row, text="      ", bg=tint).pack(side="left")
+                tk.Label(row, text=f"  {tint}, {round(alpha * 100)}% opaque", bg=BG_PANEL, fg=FG_WHITE,
+                         font=("Segoe UI", 10)).pack(side="left")
+                continue
+            tk.Label(panel, text=str(value if value not in (None, "") else "-"), bg=BG_PANEL, fg=FG_WHITE,
+                     font=("Segoe UI", 10), wraplength=290, justify="left").pack(anchor="w", padx=14)
+
+    def _goto(self, page, query):
+        """Drill-down: open a library page with its search box set to `query`."""
+        self._show_page(page)
+        box, fill = self._page_search[page]
+        box.delete(0, "end")
+        box.insert(0, query)
+        fill()
+
+    def _global_search(self, _=None):
+        library_index_search["q"] = self._global_q.get()
+        if self._pages["Search"].winfo_children():
+            for w in self._pages["Search"].winfo_children():
+                w.destroy()
+        self._show_page("Search")
+
+    def _thumb(self, data_path):
+        if data_path not in self._thumbs:
+            img = None
+            th = library_index.thumb_path(data_path)
+            if th.exists():
+                try:
+                    from PIL import Image, ImageTk
+                    img = ImageTk.PhotoImage(Image.open(th))
+                except Exception:
+                    pass
+            self._thumbs[data_path] = img
+        return self._thumbs[data_path]
+
+    def _build_album_grid(self, body, rows, search, inspector):
+        """Cover grid: only the tiles in view are drawn, covers load as they scroll in."""
+        tw, th = 180, 230
+        tiles = library_index.album_tiles(self._library)
+        canvas = tk.Canvas(body, bg=BG_MAIN, highlightthickness=0)
+        bar = ttk.Scrollbar(body, orient="vertical", command=canvas.yview)
+        bar.pack(side="right", fill="y")
+        canvas.pack(side="left", expand=True, fill="both")
+        self._canvases["Albums"] = canvas
+        st = {"shown": tiles, "drawn": set(), "cols": 1}
+
+        def paint(*_):
+            cols, shown = st["cols"], st["shown"]
+            y0 = canvas.canvasy(0)
+            first = int(y0 // th) * cols
+            last = min(len(shown), (int((y0 + canvas.winfo_height()) // th) + 1) * cols)
+            for i in range(first, last):
+                if i in st["drawn"]:
+                    continue
+                st["drawn"].add(i)
+                al, ar, n, fmt, path = shown[i]
+                x, y = (i % cols) * tw + 10, (i // cols) * th + 10
+                img = self._thumb(path)
+                if img:
+                    canvas.create_image(x, y, image=img, anchor="nw")
+                else:
+                    canvas.create_rectangle(x, y, x + 160, y + 160, fill=BG_PANEL, outline=BORDER)
+                    canvas.create_text(x + 80, y + 80, text="♪", fill=FG_GREY, font=("Segoe UI", 28))
+                canvas.create_text(x, y + 166, text=(al[:24] + "…") if len(al) > 25 else al, anchor="nw",
+                                   fill=FG_WHITE, font=("Segoe UI", 9, "bold"))
+                canvas.create_text(x, y + 184, text=f"{ar[:20]} · {n} · {fmt}", anchor="nw",
+                                   fill=FG_GREY, font=("Segoe UI", 8))
+
+        def layout(_=None):
+            canvas.delete("all")
+            st["drawn"].clear()
+            st["cols"] = max(1, canvas.winfo_width() // tw)
+            canvas.configure(scrollregion=(0, 0, st["cols"] * tw, -(-len(st["shown"]) // st["cols"]) * th))
+            paint()
+
+        def fill(_=None):
+            q = search.get().lower()
+            st["shown"] = [t for t in tiles if not q or q in f"{t[0]} {t[1]} {t[3]}".lower()]
+            canvas.yview_moveto(0)
+            layout()
+
+        def hit(e):
+            i = int(canvas.canvasy(e.y) // th) * st["cols"] + int(canvas.canvasx(e.x) // tw)
+            return st["shown"][i] if 0 <= i < len(st["shown"]) and e.x < st["cols"] * tw else None
+
+        def click(e):
+            t = hit(e)
+            if t:
+                album_rows = [r for r in self._library if library_index._album_key(r) == (t[0], t[1])]
+                album_rows.sort(key=lambda r: (int(str(r.get("track") or 0).split("/")[0] or 0), r.get("_data")))
+                self._show_inspector(inspector, library_index.inspect_album(
+                    self._library, t[0], t[1], self._members()) + [("", "Double-click to list its songs.")],
+                    actions=[("Edit album tags...", lambda: self._tag_sheet(album_rows, album=True))])
+
+        canvas.configure(yscrollcommand=lambda a, b: (bar.set(a, b), paint()))
+        canvas.bind("<Configure>", layout)
+        canvas.bind("<Button-1>", click)
+        canvas.bind("<Double-1>", lambda e: hit(e) and self._goto("All Songs", hit(e)[0]))
+        return fill
+
+    # ── Phase 4: tag sheet, lookup picker, playlist editor, favorites ───────
+
+    def _dialog(self, title, w=520, h=560):
+        win = tk.Toplevel(self, bg=BG_MAIN)
+        win.title(title)
+        win.geometry(f"{w}x{h}")
+        win.transient(self)
+        return win
+
+    def _tag_sheet(self, rows, album=False):
+        """Edit one track, or the shared tags of a whole album. Only fields you change are written."""
+        r0 = rows[0]
+        snap = {"title": r0.get("title"), "artist": r0.get("artist"), "album": r0.get("album"),
+                "albumartist": r0.get("album_artist"), "tracknumber": r0.get("track"),
+                "date": r0.get("year"), "genre": r0.get("genre"), "discnumber": ""}
+        fields = tag_edit.ALBUM_FIELDS if album else tag_edit.FIELDS
+        win = self._dialog(f"Edit {'album' if album else 'tags'}: {r0.get('album') if album else r0.get('title')}")
+        tk.Label(win, text=f"{len(rows)} file(s). Only fields you change are written.", bg=BG_MAIN,
+                 fg=FG_GREY, font=("Segoe UI", 9)).pack(anchor="w", padx=14, pady=(12, 6))
+        form = tk.Frame(win, bg=BG_MAIN)
+        form.pack(fill="x", padx=14)
+        entries = {}
+        for i, k in enumerate(fields):
+            tk.Label(form, text=k, bg=BG_MAIN, fg=FG_WHITE, font=("Segoe UI", 10)).grid(row=i, column=0, sticky="w", pady=3)
+            e = ctk.CTkEntry(form, width=340, fg_color=BG_DARK, border_color=BORDER)
+            e.insert(0, snap.get(k) or "")
+            e.grid(row=i, column=1, sticky="w", padx=8, pady=3)
+            entries[k] = e
+        overwrite = tk.BooleanVar(value=False)
+        renumber = tk.BooleanVar(value=False)
+        opts = tk.Frame(win, bg=BG_MAIN)
+        opts.pack(fill="x", padx=14, pady=8)
+        ctk.CTkCheckBox(opts, text="Overwrite existing genre (off = only fill an empty genre)",
+                        variable=overwrite).pack(anchor="w")
+        if album:
+            ctk.CTkCheckBox(opts, text="Renumber tracks 1..N in the current order",
+                            variable=renumber).pack(anchor="w", pady=(4, 0))
+        cover = {"bytes": None}
+        cover_lbl = tk.Label(opts, text="Cover: unchanged", bg=BG_MAIN, fg=FG_GREY, font=("Segoe UI", 9))
+        cover_lbl.pack(anchor="w", pady=(6, 0))
+
+        def pick_cover():
+            p = filedialog.askopenfilename(parent=win, filetypes=[("Images", "*.jpg *.jpeg *.png *.webp")])
+            if p:
+                cover["bytes"] = pathlib.Path(p).read_bytes()
+                cover_lbl.configure(text=f"Cover: {pathlib.Path(p).name}")
+
+        def use(c):
+            for k in ("artist", "album", "date", "genre"):
+                if c.get(k) and k in entries:
+                    entries[k].delete(0, "end")
+                    entries[k].insert(0, c[k])
+            if c.get("cover_url"):
+                cover_lbl.configure(text="Cover: fetching from " + c["source"] + "...")
+
+                def fetch():
+                    data = tag_edit.fetch_cover(c["cover_url"])
+                    cover["bytes"] = data
+                    self.after(0, lambda: cover_lbl.configure(
+                        text=f"Cover: from {c['source']}" if data else "Cover: none found (unchanged)"))
+                threading.Thread(target=fetch, daemon=True).start()
+
+        def save():
+            changes = {k: e.get().strip() for k, e in entries.items() if e.get().strip() != (snap.get(k) or "")}
+            if not changes and not cover["bytes"] and not renumber.get():
+                messagebox.showinfo("Nothing to save", "No field was changed.", parent=win)
+                return
+            jobs = (tag_edit.album_changes(rows, changes, renumber.get()) if album
+                    else [(r0["_data"], changes)])
+            if not messagebox.askyesno("Write to the Walkman?", f"Write these changes to {len(jobs)} file(s) on "
+                                       f"the device?\n\n{changes or ''}{'  + new cover' if cover['bytes'] else ''}"
+                                       f"{'  + renumber' if renumber.get() else ''}\n\nEach file is edited on a "
+                                       "copy, pushed back safely and verified.", parent=win):
+                return
+            win.destroy()
+
+            def run():
+                ok = sum(tag_edit.edit_on_device(p, ch, overwrite_genre=overwrite.get(), cover=cover["bytes"],
+                                                 log=lambda m: self._append_log(m, "INFO")) for p, ch in jobs)
+                self._append_log(f"[TagEdit] {ok}/{len(jobs)} file(s) verified. Run 'Update database' on the "
+                                 "Walkman, then Refresh library, to see the change.", "INFO")
+            threading.Thread(target=run, daemon=True).start()
+
+        bar = tk.Frame(win, bg=BG_MAIN)
+        bar.pack(fill="x", padx=14, pady=10, side="bottom")
+        self._button(bar, "Look up...", lambda: self._lookup_picker(
+            entries["artist"].get(), entries["album"].get(), use), width=100).pack(side="left")
+        self._button(bar, "Choose cover...", pick_cover, width=120).pack(side="left", padx=6)
+        self._button(bar, "Save to Walkman", save, primary=True, width=140).pack(side="right")
+
+    def _lookup_picker(self, artist, album, on_pick):
+        """Candidates from Deezer and MusicBrainz. Nothing is applied until you pick one."""
+        win = self._dialog(f"Look up: {artist} - {album}", 760, 360)
+        cols = ("Source", "Artist", "Album", "Year", "Genre", "Tracks")
+        tree = ttk.Treeview(win, columns=cols, show="headings", style="Studio.Treeview")
+        for c in cols:
+            tree.heading(c, text=c, anchor="w")
+            tree.column(c, width=90 if c in ("Source", "Year", "Tracks") else 160, anchor="w")
+        tree.pack(expand=True, fill="both", padx=10, pady=10)
+        tree.insert("", "end", values=("Searching...",))
+        found = []
+
+        def done(cands):
+            found[:] = cands
+            tree.delete(*tree.get_children())
+            for c in cands:
+                tree.insert("", "end", values=(c["source"], c["artist"], c["album"], c["date"], c["genre"], c["tracks"]))
+            if not cands:
+                tree.insert("", "end", values=("No match",))
+
+        threading.Thread(target=lambda: (lambda c: self.after(0, lambda: done(c)))(tag_edit.lookup(artist, album)),
+                         daemon=True).start()
+
+        def pick(_=None):
+            sel = tree.selection()
+            if sel and found:
+                on_pick(found[tree.index(sel[0])])
+                win.destroy()
+        tree.bind("<Double-1>", pick)
+        self._button(win, "Use this", pick, primary=True, width=100).pack(side="right", padx=10, pady=(0, 10))
+
+    def _toggle_favorite(self, row, refresh):
+        plan = plan_edit.load()
+        if plan_edit.is_favorite(plan, row):
+            plan_edit.unqueue_favorite(plan, row)
+            msg = "Removed from the favorites queue (a star already on the Walkman stays until tapped off there)."
+        else:
+            plan_edit.queue_favorite(plan, row)
+            msg = "Queued. The next favorites run (Favorites & Playlists page) stars it on the Walkman."
+        plan_edit.save(plan)
+        self._members_cache = None
+        self._append_log(f"[Favorites] {row.get('title')}: {msg}", "INFO")
+        refresh()
+
+    def _playlist_editor(self, add_row=None):
+        plan = plan_edit.load()
+        win = self._dialog("Playlist editor", 640, 620)
+        top = tk.Frame(win, bg=BG_MAIN)
+        top.pack(fill="x", padx=12, pady=10)
+        names = sorted(plan["playlists"]) or ["New playlist"]
+        cur = tk.StringVar(value=names[0])
+        box = ctk.CTkOptionMenu(top, values=names, variable=cur, width=300, command=lambda _: show())
+        box.pack(side="left")
+
+        def new():
+            n = simpledialog.askstring("New playlist", "Name:", parent=win)
+            if n:
+                plan_edit.tracks(plan, n)
+                box.configure(values=sorted(plan["playlists"]))
+                cur.set(n)
+                show()
+        self._button(top, "New...", new, width=70).pack(side="left", padx=6)
+        lb = tk.Listbox(win, bg=BG_PANEL, fg=FG_WHITE, selectbackground=BG_BTN, font=("Segoe UI", 10),
+                        borderwidth=0, highlightthickness=0, activestyle="none")
+        lb.pack(expand=True, fill="both", padx=12)
+        status = tk.Label(win, text="", bg=BG_MAIN, fg=FG_GREY, font=("Segoe UI", 9))
+        status.pack(anchor="w", padx=12)
+
+        def lst():
+            return plan_edit.tracks(plan, cur.get())
+
+        def show(select=None):
+            lb.delete(0, "end")
+            for e in lst():
+                lb.insert("end", f"{e.get('artist', '')} - {e.get('title', '')}")
+            status.configure(text=f"{len(lst())} tracks · unsaved changes stay in this window until Save")
+            if select is not None and lst():
+                lb.selection_set(select)
+                lb.see(select)
+
+        def sel():
+            s = lb.curselection()
+            return s[0] if s else None
+
+        def mv(d):
+            i = sel()
+            if i is not None:
+                show(plan_edit.move(lst(), i, 0 if d == "top" else i + d))
+
+        def remove():
+            i = sel()
+            if i is not None:
+                lst().pop(i)
+                show(min(i, len(lst()) - 1))
+
+        def repeats():
+            n = plan_edit.dedupe(lst())
+            show()
+            status.configure(text=f"Removed {n} repeat(s). {len(lst())} tracks")
+
+        def add_songs():
+            q = simpledialog.askstring("Add songs", "Search the library (title / artist / album):", parent=win)
+            if not q:
+                return
+            hits = [r for r in self._library
+                    if q.lower() in f"{r.get('title')} {r.get('artist')} {r.get('album')}".lower()][:200]
+            pick = self._dialog(f"Add to {cur.get()}", 640, 480)
+            plb = tk.Listbox(pick, selectmode="extended", bg=BG_PANEL, fg=FG_WHITE, font=("Segoe UI", 10),
+                             borderwidth=0, highlightthickness=0)
+            plb.pack(expand=True, fill="both", padx=10, pady=10)
+            for r in hits:
+                plb.insert("end", f"{r.get('artist')} - {r.get('title')}  ({r.get('album')})")
+
+            def ok():
+                plan_edit.add(plan, cur.get(), [hits[i] for i in plb.curselection()])
+                pick.destroy()
+                show(len(lst()) - 1)
+            self._button(pick, "Add selected", ok, primary=True, width=120).pack(side="right", padx=10, pady=(0, 10))
+
+        def save(push):
+            plan_edit.save(plan)
+            self._members_cache = None
+            if not push:
+                status.configure(text="Saved to the plan.")
+                return
+            name = cur.get()
+            status.configure(text="Sending to the Walkman...")
+
+            def run():
+                try:
+                    plan_edit.push_playlist(plan, name)
+                    m = f"[Playlists] '{name}' sent. Run 'Update database' on the Walkman to import it."
+                except Exception as e:
+                    m = f"[Playlists] '{name}' send failed: {e}"
+                self._append_log(m, "INFO")
+                self.after(0, lambda: status.winfo_exists() and status.configure(text=m))
+            threading.Thread(target=run, daemon=True).start()
+
+        bar = tk.Frame(win, bg=BG_MAIN)
+        bar.pack(fill="x", padx=12, pady=10)
+        for text, cmd in (("Up", lambda: mv(-1)), ("Down", lambda: mv(1)), ("To top", lambda: mv("top")),
+                          ("Remove", remove), ("Remove repeats", repeats), ("Add songs...", add_songs)):
+            self._button(bar, text, cmd, width=60 if len(text) < 7 else 110).pack(side="left", padx=(0, 4))
+        bar2 = tk.Frame(win, bg=BG_MAIN)
+        bar2.pack(fill="x", padx=12, pady=(0, 12))
+        self._button(bar2, "Save + send to Walkman", lambda: save(True), primary=True, width=180).pack(side="right")
+        self._button(bar2, "Save", lambda: save(False), width=80).pack(side="right", padx=6)
+        if add_row:
+            plan_edit.add(plan, cur.get(), [add_row])
+            show(len(lst()) - 1)
+            status.configure(text=f"Added '{add_row.get('title')}' to {cur.get()} (pick another playlist "
+                                  "above to move it). Save to keep it.")
+            target = {"row": add_row, "list": cur.get()}
+
+            def retarget(_):
+                lst_from = plan_edit.tracks(plan, target["list"])
+                if lst_from and lst_from[-1]["title"] == (add_row.get("title") or ""):
+                    lst_from.pop()
+                target["list"] = cur.get()
+                plan_edit.add(plan, cur.get(), [add_row])
+                show(len(lst()) - 1)
+            box.configure(command=retarget)
+        else:
+            show()
 
     def _refresh_library(self):
         self._run_tool_script(["walkman_tree_gen.py"], "Refresh library (read-only device scan)")
 
     def _reload_library(self, name):
         self._library = library_index.load()
+        self._members_cache = None
+        self._thumbs.clear()
         for w in self._pages[name].winfo_children():
             w.destroy()
         self._build_library_page(name)
@@ -1032,9 +1513,42 @@ class App(ctk.CTk):
         txt.insert("1.0", found.synced or found.plain)
         txt.configure(state="disabled")
         txt.pack(expand=True, fill="both", padx=12, pady=12)
+        tk.Label(win, text=f"source: {found.source}", bg=BG_MAIN, fg=FG_GREY,
+                 font=("Segoe UI", 8)).pack(anchor="w", padx=12)
         if found.synced:
-            self._button(win, "Save .lrc to Walkman", lambda: self._save_lrc(row, found.synced, win),
-                         width=170).pack(pady=(0, 12))
+            import lyrics_fetch
+            bar = tk.Frame(win, bg=BG_MAIN)
+            bar.pack(pady=(0, 12))
+            tk.Label(bar, text="Timing offset (ms, + = later):", bg=BG_MAIN, fg=FG_GREY,
+                     font=("Segoe UI", 9)).pack(side="left")
+            off = ctk.CTkEntry(bar, width=70, fg_color=BG_DARK, border_color=BORDER)
+            off.insert(0, str(self._pref("lyrics_offset_ms", 0)))
+            off.pack(side="left", padx=6)
+
+            def save():
+                try:
+                    ms = int(off.get() or 0)
+                except ValueError:
+                    messagebox.showerror("Offset", "Offset must be a whole number of ms.", parent=win)
+                    return
+                self._pref("lyrics_offset_ms", ms, save=True)
+                self._save_lrc(row, lyrics_fetch.shift_lrc(found.synced, ms), win)
+            self._button(bar, "Save .lrc to Walkman", save, width=170).pack(side="left")
+
+    def _pref(self, key, default=None, save=False):
+        """Small per-user GUI settings in state/gui_prefs.json. With save=True, `default` is stored."""
+        try:
+            prefs = json.loads(GUI_PREFS.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            prefs = {}
+        if save:
+            prefs[key] = default
+            try:
+                GUI_PREFS.write_text(json.dumps(prefs), encoding="utf-8")
+            except OSError:
+                pass
+            return default
+        return prefs.get(key, default)
 
     def _save_lrc(self, row, lrc_text, win):
         target = pathlib.PurePosixPath(row[5]).with_suffix(".lrc").as_posix()
@@ -1058,6 +1572,23 @@ class App(ctk.CTk):
         end = start and simpledialog.askstring("Trim", f"End (track is {row[4]}):", parent=self, initialvalue=row[4])
         if not end:
             return
+        try:
+            s, e = device_media.parse_time(start), device_media.parse_time(end)
+        except ValueError:
+            messagebox.showerror("Trim", "Use times like 0:30 or 1:02:03.5.", parent=self)
+            return
+        if messagebox.askyesno("Trim", "Preview the cut first?", parent=self):
+            def preview(local):
+                device_media.play(local, s, e)
+                self._now_var.set(f"Previewing {row[0]} {start}-{end}")
+                self.after(300, lambda: self._trim_selected_save(row, start, end) if messagebox.askyesno(
+                    "Trim", "Save this cut?", parent=self) else device_media.stop())
+            self._with_local_copy(row, preview)
+            return
+        self._trim_selected_save(row, start, end)
+
+    def _trim_selected_save(self, row, start, end):
+        device_media.stop()
         suffix = pathlib.PurePosixPath(row[5]).suffix
         dest = filedialog.asksaveasfilename(parent=self, defaultextension=suffix,
                                             initialfile=f"{row[0]} (trim){suffix}")
@@ -1080,6 +1611,9 @@ class App(ctk.CTk):
         self._backup_dest = ctk.CTkEntry(card, height=34, fg_color=BG_DARK, border_color=BORDER,
                                          placeholder_text="Backup folder")
         self._backup_dest.pack(fill="x", padx=14, pady=(0, 8))
+        self._backup_only = ctk.CTkEntry(card, height=34, fg_color=BG_DARK, border_color=BORDER,
+                                         placeholder_text="Only this artist or album (optional; blank = everything)")
+        self._backup_only.pack(fill="x", padx=14, pady=(0, 8))
         row = tk.Frame(card, bg=BG_PANEL)
         row.pack(fill="x", padx=14, pady=(0, 12))
         self._button(row, "Choose folder", self._choose_backup_dest, width=120).pack(side="left")
@@ -1091,7 +1625,7 @@ class App(ctk.CTk):
             self._button(row, text, lambda a=args, t=label: self._run_backup(a, t),
                          width=150).pack(side="left", padx=(6, 0))
         tk.Label(card, text="Backup skips files already in the folder. Restore only adds files the Walkman "
-                            "is missing; it never overwrites or deletes.",
+                            "is missing, checks free space first, and never overwrites or deletes.",
                  bg=BG_PANEL, fg=FG_GREY, font=("Segoe UI", 10)).pack(anchor="w", padx=14, pady=(0, 12))
 
     def _choose_backup_dest(self):
@@ -1105,6 +1639,9 @@ class App(ctk.CTk):
         if not dest:
             messagebox.showinfo("Backup", "Choose a backup folder first.", parent=self)
             return
+        only = self._backup_only.get().strip()
+        if only:
+            args, title = [*args, "--only", only], f"{title}: {only}"
         self._run_tool_script(["walkman_backup.py", "--dest", dest, *args], title,
                               confirm="This adds files to the Walkman. Continue?" if "--execute" in args else None)
 

@@ -78,6 +78,7 @@ def fetch_synced_lyrics(
         params["duration"] = int(duration_s)
 
     timeout = float(_cfg("LYRICS_REQUEST_TIMEOUT_S", 10))
+    data = {}
     try:
         import requests
         resp = requests.get(
@@ -86,18 +87,43 @@ def fetch_synced_lyrics(
             timeout=timeout,
             headers={"User-Agent": "WalkmanSync/1.0 (+LRCLIB lyrics client)"},
         )
-        if resp.status_code != 200:
-            return None
-        data = resp.json()
+        if resp.status_code == 200:
+            data = resp.json()
     except Exception as e:
         log.debug(f"  [Lyrics] LRCLIB request failed ({artist!r} - {title!r}): {e}")
-        return None
 
     synced = str(data.get("syncedLyrics") or "").strip()
     plain = str(data.get("plainLyrics") or "").strip()
-    if not synced and not plain:
-        return None
-    return LyricsResult(synced=synced, plain=plain, source="lrclib")
+    if synced or plain:
+        return LyricsResult(synced=synced, plain=plain, source="lrclib")
+    plain = _lyrics_ovh(artist, title, timeout)   # Phase 5: plain-text fallback
+    return LyricsResult(plain=plain, source="lyrics.ovh") if plain else None
+
+
+LYRICS_OVH_ENDPOINT = "https://api.lyrics.ovh/v1/{artist}/{title}"
+
+
+def _lyrics_ovh(artist: str, title: str, timeout: float) -> str:
+    """Lyrics.ovh: free, no key, plain text only. '' on miss or failure."""
+    try:
+        import requests
+        from urllib.parse import quote
+        r = requests.get(LYRICS_OVH_ENDPOINT.format(artist=quote(artist, safe=""), title=quote(title, safe="")),
+                         timeout=timeout)
+        return str(r.json().get("lyrics") or "").strip() if r.status_code == 200 else ""
+    except Exception as e:
+        log.debug(f"  [Lyrics] lyrics.ovh request failed ({artist!r} - {title!r}): {e}")
+        return ""
+
+
+def shift_lrc(lrc: str, offset_ms: int) -> str:
+    """Move every [mm:ss.xx] timestamp by offset_ms (positive = lines appear later). Clamps at 0."""
+    import re
+
+    def fix(m):
+        t = max(0, round((int(m.group(1)) * 60 + float(m.group(2))) * 1000) + int(offset_ms))
+        return f"[{t // 60000:02d}:{t % 60000 / 1000:05.2f}]"
+    return re.sub(r"\[(\d+):(\d{1,2}(?:\.\d+)?)\]", fix, lrc) if offset_ms else lrc
 
 
 def has_lyrics(audio_path, is_mp3: bool) -> bool:
@@ -127,7 +153,7 @@ def write_lrc_sidecar(audio_path, lyrics: LyricsResult) -> bool:
         import staging_atomic
         lrc_path = pathlib.Path(audio_path).with_suffix(".lrc")
         with staging_atomic.atomic_write(lrc_path, mode="w", encoding="utf-8") as f:
-            f.write(lyrics.synced)
+            f.write(shift_lrc(lyrics.synced, int(_cfg("LYRICS_OFFSET_MS", 0) or 0)))
         return True
     except Exception as e:
         log.debug(f"  [Lyrics] .lrc sidecar write failed ({audio_path}): {e}")

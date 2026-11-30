@@ -125,6 +125,7 @@ def main() -> int:
         "artist_completeness_filter.py", "walkman_favplaylist_apply.py",
         "spotify_scrape_fallback.py", "walkman_link_sync.py",
         "walkman_genre_backfill.py", "walkman_tree_gen.py", "walkman_backup.py",
+        "walkman_tag_scan.py", "walkman_skin_index.py",
     }
     if not args or args[0] not in MODES:
         print(

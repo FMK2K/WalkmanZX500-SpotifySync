@@ -28,10 +28,12 @@ def pull(run_adb, device_path: str) -> pathlib.Path:
     return out
 
 
-def play(path) -> None:
+def play(path, start: float = 0, end: float = 0) -> None:
+    """Play a local file; with start/end, only that span (the trim preview)."""
     global _player
     stop()
-    _player = subprocess.Popen(["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", str(path)],
+    span = (["-ss", str(start)] if start else []) + (["-t", str(end - start)] if end > start else [])
+    _player = subprocess.Popen(["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", *span, str(path)],
                                creationflags=_NO_WINDOW)
 
 
