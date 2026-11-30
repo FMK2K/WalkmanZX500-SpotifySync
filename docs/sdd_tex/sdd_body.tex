@@ -1,0 +1,1474 @@
+%% ============================================================== 1
+\chapter{Introduction}\label{ch:intro}
+
+\section{Purpose}
+This document describes the design of Walkman Sync (the SpotifyTuner application): what each part does,
+how the parts fit together, and the reasons behind the decisions. It is the document to read first.
+\code{docs/SDD_SpotifyTuner_Complete.md} remains the complete history and incident register, and
+\code{README.md} remains the user guide; this document does not replace either.
+
+\section{Scope}
+Covered: the operating environment, the desktop application and its pipelines, downloading and
+metadata, device transport, the safety layer, the library scanner, the tag, playlist and favorites
+editors, link sync, testing, and how to extend the system. Not covered:
+the history of each MK release, which is in the complete SDD and in the README's later Parts, and the retired
+or archived work in Appendix~\ref{app:retired}: the Walkman Skin app and the ZX507 DSP investigation.
+
+\section{Intended readers}
+The reader can read Python and knows what a USB cable is. No knowledge of Sony Walkmans, Android, audio
+formats or this codebase is assumed.
+
+\section{How each chapter is organised}
+Each design chapter follows the pattern of the course lecture notes:
+\begin{enumerate}
+\item \textbf{The idea in one sentence}, in a shaded box: what the part does, in plain words.
+\item \textbf{Why it exists}: usually a real failure that made it necessary.
+\item \textbf{How it works, step by step}, with the actual code.
+\item \textbf{Worked examples} with real numbers from this library.
+\item \textbf{A summary card}: the few facts to remember.
+\item \textbf{The code} (Chapters~\ref{ch:arch} to~\ref{ch:library}): a final section that opens the source files behind the
+chapter. For each module it gives, in the same order: what it is; its logic in \emph{pseudocode}; a table of its
+\emph{main functions} and what calls them; \emph{how it runs with other files}; the \emph{decisions} taken and why; and the
+\emph{real code}, line-numbered and read line by line.
+\end{enumerate}
+
+\section{Conventions}
+\begin{itemize}
+\item \code{code_font} is a file, function, setting or command. Paths are relative to the repository root.
+\item \underline{\textsc{Example}} paragraphs use real data from the owner's library (11,701 tracks, November 2026).
+\item \underline{\textsc{Remark}} paragraphs are side notes: pitfalls, history, or ``why not the obvious way''.
+\item ``The device'' always means the Sony Walkman NW-ZX507. ``The PC'' means the Windows machine running the app.
+\item Material taken from \code{README.md} is marked in each chapter's \textsc{Sources} line. Where the README
+records a status on a particular date, that date is given, because the README notes that some of its
+older sections no longer match the code.
+\item Terms are defined in Appendix~\ref{app:glossary}.
+\end{itemize}
+
+%% ============================================================== 2
+\chapter{System Overview}\label{ch:overview}
+\source{README \S\S1--2; previous revision \S2.}
+
+\begin{bigidea}
+The owner keeps their music in Spotify but listens on a Sony Walkman; this system keeps the Walkman's
+library in step with Spotify and tidy, and it never silently loses a file.
+\end{bigidea}
+
+\section{What the system does}
+The Walkman is a dedicated high-quality music player that runs Android. The app:
+\begin{enumerate}
+\item finds the songs, albums and playlists in Spotify that are not on the Walkman yet;
+\item downloads them from free sources, preferring lossless FLAC;
+\item tags every file correctly (title, artist, album, genre, year, cover), in the exact formats the
+Walkman's player understands;
+\item copies them to the Walkman and checks that each copy arrived intact;
+\item rebuilds playlists and favorites on the device;
+\item curates: merges albums split across folders, removes true duplicates, fills missing covers and years,
+fixes track order;
+\item since November 2026, lets a person browse the library, see its real audio quality, edit tags by hand,
+and edit playlists. Playback stays in Sony's own player.
+\end{enumerate}
+In the README's words: you press one button, you walk away, and your Walkman is updated.
+
+\section{Why it is harder than drag and drop}
+The README lists the problems that each needed an engineering answer:
+\begin{itemize}
+\item \emph{The Walkman is not a USB drive.} It speaks MTP, so Windows treats it like a phone, not a disk.
+\item \emph{The player has its own database.} It does not display tags straight from files, so a perfect
+file can still show blank fields until the database is refreshed.
+\item \emph{It is picky about formats.} ID3 v2.4 tags are silently ignored; only v2.3 works.
+\item \emph{Artist names splinter.} ``Drake'' and ``Drake ft. Future'' become two artists and split an album.
+\item \emph{Spotify withholds genre.} The developer API blocks genre data, so other sources are needed.
+\item \emph{Matching is hard.} ``Jay Z'', ``Jay-Z'' and ``JAY-Z'' are one artist, and ``Intro'' is the title
+of hundreds of different songs.
+\end{itemize}
+
+\section{Design constraints}
+These have never changed, and every design decision bends around them:
+\begin{center}
+\begin{tabularx}{\textwidth}{@{}P{4.4cm}L@{}}
+\toprule
+Constraint & What it means in practice\\
+\midrule
+Free sources only & No paid streaming accounts. This is why true hi-res downloads are parked
+(Chapter~\ref{ch:rationale}).\\
+FLAC preferred & Lossless where a free source has it; MP3 or AAC otherwise.\\
+Unattended & Long runs happen overnight. Nothing may wait for a click.\\
+Never silently lose a file & Every delete is guarded; every copy is verified. This is the most important rule.\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\section{The core mental model: three copies of the truth}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[box/.style={draw,thick,minimum width=3.4cm,minimum height=1.9cm,align=center,font=\small},
+  >={Stealth[length=2.6mm]}]
+\node[box] (s) {\textsc{Intent}\\[2pt] Spotify likes,\\ albums, playlists};
+\node[box,right=2.4cm of s] (p) {\textsc{PC}\\[2pt] local files, caches,\\ \texttt{state/} (DB, snapshots)};
+\node[box,right=2.6cm of p] (d) {\textsc{Device}\\[2pt] Walkman storage +\\ Sony player's database};
+\draw[->,thick] (s) -- node[above,font=\footnotesize]{download} (p);
+\draw[->,thick] ([yshift=4mm]p.east) -- node[above,font=\footnotesize]{copy + verify} ([yshift=4mm]d.west);
+\draw[<-,thick] ([yshift=-4mm]p.east) -- node[below,font=\footnotesize]{scan / read} ([yshift=-4mm]d.west);
+\end{tikzpicture}
+\caption{The three copies of the truth.}
+\label{fig:threecopies}
+\end{figure}
+
+Almost every bug in the project's history came from these three copies disagreeing. A file the PC thinks is
+on the device isn't. A tag the PC wrote didn't show. A folder the PC moved lost its favorite star. When
+reading any piece of code, ask: \emph{which copy is this trusting, and what checks that it's right?}
+
+\begin{summarycard}
+\begin{itemize}[leftmargin=*]
+\item The system syncs Spotify intent to the Walkman and curates the result.
+\item Four fixed constraints: free sources, FLAC preferred, unattended, never silently lose a file.
+\item Three copies of the truth (Spotify, PC, device); most bugs are disagreements between them.
+\end{itemize}
+\end{summarycard}
+
+%% ============================================================== 3
+\chapter{The Target Device}\label{ch:device}
+\source{README \S\S2, 7 (Stages 5--7); previous revision \S3.}
+
+\begin{bigidea}
+The Walkman is an Android 9 device with two storages and a Sony player app whose strict, mostly
+undocumented rules explain most of the ``strange'' code in this project.
+\end{bigidea}
+
+\section{Device facts and their design consequences}
+
+\begin{center}
+\small
+\begin{longtable}{@{}P{7.4cm}P{8.6cm}@{}}
+\toprule
+Fact & Consequence for the code\\
+\midrule
+\endhead
+Two storages: internal at \code{/storage/emulated/0}, SD card at \code{/storage/<id>} (here
+\code{4A21-0000}). Music lives under \code{Music/} on each. & Every path must say which storage it is on. A
+check against the wrong one is a silent bug (Section~\ref{sec:verify}).\\
+The Sony player reads tags itself into its own private database, and ignores Android's media index
+(MediaStore) for display. & The PC can read MediaStore over ADB, but that is only an approximation of what
+the player shows. After a sync the owner runs the player's \emph{Update database}.\\
+MP3 tags must be ID3 version 2.3. Version 2.4 fields show up blank, with no error. & Every MP3 save uses
+\code{save(v2_version=3)}.\\
+Cover art must be a baseline JPEG, at most 500 px (the README adds: at most about 90 KB). PNG and progressive
+JPEG are rejected or render badly. & All covers go through \code{cover_art.normalize_bytes}; the bounds are
+\code{COVER_ART_MAX_PIXELS} and \code{COVER_ART_MAX_BYTES}.\\
+The player shows embedded cover art only; \code{folder.jpg} is ignored. & Covers are written into each file.\\
+The storage is FAT32: \verb+\ / : * ? " < > |+ are not allowed in names. & Names are sanitised: those
+characters become underscores, an ampersand becomes ``and'', and names are capped at 60 characters.\\
+Favorites and playlists live in the player's private database, which can't be written without root. &
+Playlists: write \code{.m3u8} files the player imports on rescan. Favorites: tap the star by UI automation.\\
+A favorite is tied to the exact file. Delete the file and the star is gone; a moved file keeps it after a
+rescan. & Destructive tools must never delete a favorited file by accident (Section~\ref{sec:delete}).\\
+The device is PIN-locked. & Anything that needs the screen (the player's \emph{Update database}) is
+done by the owner, never automated past the lock.\\
+\bottomrule
+\end{longtable}
+\end{center}
+
+\begin{example}
+A file with perfect ID3 v2.4 tags looks fine in Windows Explorer but shows a blank title on the Walkman,
+because the Sony player reads only v2.3 fields. Nothing reports an error. The README calls this the most
+important bug in the project's history; the fix is one argument to \code{save}.
+\end{example}
+
+\begin{example}
+A tool that ``moves'' a favorited song by copying it to a new folder and deleting the original loses the
+star twice over: the copy is a new file to the player, and the original, which carried the star, is gone.
+A real move (\code{mv}) keeps the star after a rescan; otherwise the new file must be queued in the favorites
+plan so it is starred again.
+\end{example}
+
+\begin{summarycard}
+\begin{itemize}[leftmargin=*]
+\item Every path names its storage (internal or SD card).
+\item MP3: ID3 v2.3 only. Covers: embedded, baseline JPEG, at most 500 px. Names: FAT32-safe, at most 60 characters.
+\item Favorites and playlists cannot be written directly; deleting a file deletes its star.
+\item The device is PIN-locked.
+\end{itemize}
+\end{summarycard}
+
+%% ============================================================== 4
+\chapter{Operating Environment and Installation}\label{ch:env}
+\source{README \S\S3--5; previous revision \S4.3.}
+
+\begin{bigidea}
+The app runs on one Windows PC with the Anaconda base Python, reads its secrets from a private
+\code{.env} file, logs in to Spotify once, and talks to the Walkman over USB with debugging turned on.
+\end{bigidea}
+
+\section{Requirements}
+\begin{center}
+\begin{tabularx}{\textwidth}{@{}P{4.4cm}L@{}}
+\toprule
+Requirement & Why\\
+\midrule
+Windows 10 or 11 & The fallback transfer path uses Windows-only APIs.\\
+Python: the Anaconda base interpreter (path in Section~\ref{sec:running}) & Other environments on the machine lack
+\code{spotipy} or \code{pytest}.\\
+Android Platform Tools (\code{adb} on the PATH) & ADB is the primary transport.\\
+Sony NW-ZX507 with USB debugging on & Enables ADB.\\
+Spotify account and a Spotify developer app & Source of the owner's intent.\\
+Free keys: Last.fm, Discogs, Gemini & Genre and year sources (Section~\ref{sec:metadata}).\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\section{Python packages}
+\begin{center}
+\begin{tabularx}{\textwidth}{@{}P{3.2cm}L@{}}
+\toprule
+Package & Role\\
+\midrule
+\code{spotipy} & Spotify API and the OAuth login flow.\\
+\code{mutagen} & Reads and writes MP3 and FLAC tags.\\
+\code{requests} & HTTP calls to the metadata services.\\
+\code{python-dotenv} & Loads API keys from \code{.env}.\\
+\code{pywin32}, \code{pywinauto} & Windows COM transfer fallback and dialog handling.\\
+\code{pillow} & Re-encodes covers to baseline JPEG of at most 500 px. Without it, progressive JPEGs silently fail
+to display.\\
+\code{SpotiFLAC} & Resolves a Spotify track to a downloadable lossless source.\\
+\code{ffmpeg} & Converts M4A downloads to FLAC or MP3.\\
+\code{customtkinter} & The GUI toolkit (Chapter~\ref{ch:library}).\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\section{Secrets: the \texttt{.env} file}
+API keys never go in source code. They live in a \code{.env} file that is never shared, with one
+\code{NAME=value} line each: \code{SPOTIFY_CLIENT_ID}, \code{SPOTIFY_CLIENT_SECRET}, \code{LASTFM_API_KEY},
+\code{DISCOGS_TOKEN} and \code{GEMINI_API_KEY}. \code{python-dotenv} loads them at startup.
+
+\section{Spotify login}
+The Spotify developer app's redirect URI is \code{http://localhost:8888/callback}. On the first run the app
+opens a browser for the owner to log in; a small local web server on port 8888 receives the result, and the
+token is cached in \code{.spotify_auth_cache} and refreshed silently afterwards.
+
+\begin{remark}
+As of 2026-10-04 the README records that Spotify's Web API answers this app's requests with
+\emph{``403: Active premium subscription required for the owner of the app''}. Link sync
+(Section~\ref{sec:linksync}) therefore falls back to Spotify's public embed pages, and that fallback is
+currently load-bearing. If the restriction lifts, the primary path resumes with no configuration change.
+\end{remark}
+
+\section{Connecting the Walkman}
+Plug in the Walkman, choose \emph{File Transfer (MTP)}, and turn on \emph{Settings $\to$ Developer options
+$\to$ USB debugging} (Developer options appear after tapping \emph{Build number} seven times), then allow the
+PC when asked.
+
+\section{Pre-run health check}
+\code{python preflight_check.py} checks dependencies, ADB connectivity, the Walkman music app, pending Windows
+restarts, stale temp folders, battery, disk space and configuration in about 5 seconds, without starting a
+sync. Exit code 0 means all green, 1 means warnings, 2 means something must be fixed. Run it before any
+overnight session.
+
+\section{Running}\label{sec:running}
+\begin{itemize}
+\item GUI: \code{python run.py}, with \code{C:\Users\FeisalK\anaconda3\python.exe}.
+\item One tool: \code{python src/cli_runner.py run-tool <script.py> [flags]}. Only scripts in
+\code{_RUN_TOOL_OK} (in \code{cli_runner.py}) are allowed.
+\item Tests: one file at a time (Chapter~\ref{ch:testing}).
+\end{itemize}
+
+\begin{summarycard}
+\begin{itemize}[leftmargin=*]
+\item Windows, Anaconda base Python, ADB on the PATH, USB debugging on.
+\item Keys in \code{.env}, never in code. Spotify login once; token cached.
+\item Spotify's API currently refuses this app's requests (2026-10-04); link sync uses the embed fallback.
+\item Run \code{preflight_check.py} before long runs.
+\end{itemize}
+\end{summarycard}
+
+%% ============================================================== 5
+\chapter{Architectural Design}\label{ch:arch}
+\source{README \S\S7, 88, 95; previous revision \S4.}
+
+\begin{bigidea}
+One Python desktop app plus about 120 flat modules, arranged in layers from GUI down to transport, with
+heavy device work in subprocesses and all runtime data in \code{state/}.
+\end{bigidea}
+
+\section{Repository map}
+\begin{lstlisting}
+run.py                 puts src/ on sys.path, starts the GUI
+src/                   ~120 modules, imported flat: import config, import adb_transfer as adb
+tests/                 pytest; conftest.py puts src/ on the path
+state/                 runtime data (gitignored): snapshots, caches, sync_state DB, journals, thumbs/
+docs/                  design docs (this one included); planning docs in docs/planning/
+task_plan.md, progress.md, findings.md    the planning-with-files working notes
+\end{lstlisting}
+
+\begin{remark}
+\code{src/} is \emph{not} a package. Write \code{import config}, never \code{from src import config}. New code that
+writes files must use \code{config.STATE_DIR} (or \code{config.REPORTS_DIR}), never \code{Path(__file__).parent}.
+That exact mistake kept the tag scanner broken for two months (Section~\ref{sec:hires}). \code{config.BASE_DIR}
+resolves to \code{state/}, so \code{config.BASE_DIR / "x.json"} is runtime data, not source.
+\end{remark}
+
+\section{Layers}
+\begin{center}
+\small
+\begin{longtable}{@{}P{2.6cm}P{7.6cm}P{5.6cm}@{}}
+\toprule
+Layer & Main modules & Job\\
+\midrule
+\endhead
+GUI & \code{main.py}, \code{library_index.py}, \code{tag_edit.py}, \code{plan_edit.py} & Pages, buttons, dialogs;
+read-only library views\\
+Orchestration & \code{spiral_orchestrator.py}, \code{walkman_sync.py} (legacy), \code{cli_runner.py} & Which stages
+run, in which order; tools as subprocesses\\
+Intent & \code{spotify_client.py}, \code{spotify_local_data.py}, \code{walkman_link_sync.py} & What the owner
+wants on the device\\
+Download & \code{downloader.py}, \code{format_target.py} & Free-source waterfall, format choice\\
+Metadata & \code{genre_client.py}, \code{genre_graph.py}, \code{cover_art.py}, \code{id3_helpers.py},
+\code{lyrics_fetch.py} & Tags, covers, lyrics\\
+Device model & \code{device_library.py}, \code{device_inventory.py}, \code{walkman_tree_gen.py},
+\code{walkman_tag_scan.py}, \code{sync_state.py} & What is on the device, and its quality\\
+Transport & \code{mtp_transfer.py} (router), \code{adb_transfer.py}, \code{mtp_transfer_com.py},
+\code{wpd_transfer.py} & Move bytes to and from the device\\
+Safety & \code{device_delete.py}, \code{mk37_wiring.py}, \code{mk15_idempotency.py}, \code{mk15_halt_gate.py},
+\code{mk39_tag_write_gate.py} & Guard every delete, copy and tag write\\
+Curation tools & \code{walkman_dedup.py}, \code{audit.py}, \code{walkman_desplinter.py},
+\code{walkman_cover_fill.py}, \ldots & Library-shaping tools, dry run by default\\
+Config and state & \code{config.py}, \code{state/} & Flags and runtime data\\
+\bottomrule
+\end{longtable}
+\end{center}
+
+\section{Entry points: what each button runs}
+\code{config.SPIRAL_ENABLED} is \code{True} by default, so the main buttons run the spiral pipeline:
+\begin{center}
+\begin{tabularx}{\textwidth}{@{}P{4.2cm}L@{}}
+\toprule
+Button & Runs\\
+\midrule
+\textsc{Start sync} & spiral, \code{"full"} mode\\
+\textsc{Download only} & spiral, \code{"download"}\\
+\textsc{Audit only} & spiral, \code{"audit"}\\
+\textsc{Reorganise} & spiral, \code{"reorganize"} (see the warning in Chapter~\ref{ch:limits})\\
+\textsc{Curate library} & spiral, \code{"curate"}: the full clean-up chain, honouring the Dry-run checkbox\\
+\textsc{Full pipeline} & the legacy \code{WalkmanSyncAgent} waterfall (Section~\ref{sec:legacy})\\
+\bottomrule
+\end{tabularx}
+\end{center}
+A Tools panel adds about 80 more buttons: cache maintenance, log analysis, ADB diagnostics, snapshot viewers,
+configuration editors, link sync, and a \emph{dry-run} plus an \emph{EXECUTE} button for every curation stage.
+
+\section{The spiral pipeline}
+A \emph{pipeline} is a fixed order of \emph{stages}. The spiral (\code{spiral_orchestrator.py}) is the default.
+\code{_STAGE_MATRIX[mode]} lists the stages for each mode (\code{full}, \code{download}, \code{audit},
+\code{reorganize}, \code{curate}). It runs up to three ``revolutions''; each unlocks more genre sources, cheap and
+safe first and AI last.
+
+The \code{curate} chain, which takes about 15 to 20 hours and is fully resumable, is:
+\begin{lstlisting}
+catalog_scoped -> duration_verify -> mislabel_fix -> desplinter -> deluxe_merge -> dedup_soft
+-> fav_upgrade -> covers -> year_backfill -> storage_rebalance
+-> [covers 2 -> desplinter -> deluxe_merge -> album_normalize --exhaustive -> final dedup] -> favsync
+\end{lstlisting}
+
+\section{The legacy pipeline}\label{sec:legacy}
+\code{walkman_sync.WalkmanSyncAgent.run_sync()} is reachable only from \textsc{Full pipeline}. It is the only path that
+still builds the streaming-history playlists. Since November 2026 it asks for confirmation and refuses to start
+while the Dry-run box is ticked, because it has no dry-run mode. Its stages, which the README calls ``the 9
+stages,'' are still the clearest description of the sync logic, and the spiral reuses their building blocks:
+\begin{center}
+\begin{tabularx}{\textwidth}{@{}lP{3.2cm}L@{}}
+\toprule
+Stage & Name & What it does (details in)\\
+\midrule
+0 & Download & Fetch what Spotify has and the device lacks (Section~\ref{sec:download})\\
+1 & Spotify fetch & Playlists, Liked Songs and track facts; cached in \code{.spotify_metadata_cache.json}\\
+2 & Genre and year & Metadata waterfalls (Section~\ref{sec:metadata})\\
+3 & Device scan & Build the device index (Section~\ref{sec:matching})\\
+4 & Match & Decide which tracks are already present (Section~\ref{sec:matching})\\
+5 & Tag & Write tags on a local copy (Section~\ref{sec:tagrules})\\
+6 & Transfer & Copy to the device, FAT32-safe names, storage routing (Chapter~\ref{ch:interfaces})\\
+7 & Playlists & Write \code{.m3u8} files (Section~\ref{sec:playlists})\\
+8 & Audit & Re-check and repair tags on every device file\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\section{Curation tools}
+Each curation job is a standalone script (\code{walkman_desplinter.py}, \code{walkman_cover_fill.py},
+\code{walkman_album_normalize.py}, \ldots). They share one convention:
+\begin{rulebox}
+Dry run by default. Real changes only with \code{--execute}.
+\end{rulebox}
+They run as subprocesses (\code{cli_runner.py run-tool}), so a crash or memory leak in one can't take down the GUI
+or a long run. The GUI shows each as a pair of buttons, ``(dry-run)'' and ``(EXECUTE)''; destructive ones confirm
+first.
+
+\begin{summarycard}
+\begin{itemize}[leftmargin=*]
+\item \code{run.py} $\to$ \code{src/main.py}; \code{src/} is flat, not a package; runtime data goes through \code{config}
+into \code{state/}.
+\item Ten layers, from GUI to config; the Safety layer guards every delete, copy and tag write.
+\item Main buttons run the spiral; only \textsc{Full pipeline} runs the legacy waterfall (no dry run).
+\item Curation tools: standalone, subprocess, dry run by default, \code{--execute} to act.
+\end{itemize}
+\end{summarycard}
+
+\input{code_arch}
+
+%% ============================================================== 6
+\chapter{Interface Design}\label{ch:interfaces}
+\source{README \S\S7 (Stage 6), 9; previous revision \S5.}
+
+\begin{bigidea}
+The PC reaches the Walkman through ADB (primary) or Windows MTP (fallback) behind one router, and because
+the device and its tools report false success, every action is checked by reading the result back.
+\end{bigidea}
+
+\section{Transport backends}
+\begin{center}
+\small
+\begin{tabularx}{\textwidth}{@{}P{3cm}P{2.6cm}L@{}}
+\toprule
+Backend & Status & Notes\\
+\midrule
+ADB (\code{adb_transfer.py}) & Primary & Synchronous: it returns when the copy has finished. Unicode-safe, clear
+errors, no Windows threading rules. Needs USB debugging and \code{adb} on the PATH.\\
+Windows COM / WPD (\code{mtp_transfer_com.py}, \code{wpd_transfer.py}) & Fallback & What Explorer uses.
+\code{Shell.Application.CopyHere} is asynchronous, so the code polls for up to 30 s; overlapping copies fail
+silently on the single-threaded MTP link; a non-ASCII \emph{source} path silently aborts the copy.\\
+LocalSend (WiFi) & Not working & Was an optional first try for internal storage only. Since the Walkman's
+LocalSend app began requiring mutual TLS, every send fails the handshake and falls back to USB
+(README, 2026-08-22).\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\code{mtp_transfer.copy_file_to_device(...)} is the router. The modules that move files call it and do not know which
+backend ran. Adding a backend (as with LocalSend) changes one function, not every caller.
+
+\section{How ADB calls are made}
+Everything goes through \code{adb_transfer._adb_cmd(args, timeout=..., check=...)}. A shell command is one string run
+by the device's shell, so \emph{every path must be quoted}:
+\begin{lstlisting}[language=Python]
+import adb_transfer as adb
+path = "/storage/4A21-0000/Music/Father/Let's Kick His Ass!/01.flac"
+adb._adb_cmd(["shell", f"stat -c %s {adb._shell_quote(path)}"])
+\end{lstlisting}
+\code{_shell_quote} wraps the path in single quotes and replaces each \verb+'+ inside it with \verb+'\''+: close
+the quote, an escaped quote, reopen the quote. So \verb+/sdcard/Music/Rock 'n' Roll/01.mp3+ becomes
+\verb+'/sdcard/Music/Rock '\''n'\'' Roll/01.mp3'+.
+
+\begin{example}[a real bug]
+Three tools built commands like \verb+f"rm -f '{path}'"+. For the album \emph{Let's Kick His Ass!} the apostrophe
+closed the quote early, so the shell saw \verb+rm -f '/.../Let+ followed by garbage. Usually that just fails. But an
+unquoted path with spaces can match the \emph{wrong} file, and the project lost files this way before (memory note
+``stat quoting bug''). All device deletes now go through one function that quotes correctly (Section~\ref{sec:delete}).
+\end{example}
+
+\section{Storage roots and path formats}
+\code{adb._get_storage_path("SD card")} gives \code{/storage/4A21-0000}; \code{"Internal shared storage"} gives
+\code{/storage/emulated/0}. Several formats name the same file, and converting between them is a common source of bugs:
+\begin{center}
+\small
+\begin{tabularx}{\textwidth}{@{}P{3.4cm}P{6.2cm}L@{}}
+\toprule
+Format & Example & Used by\\
+\midrule
+Absolute device path & \code{/storage/4A21-0000/Music/A/x.flac} & ADB, MediaStore \code{_data}\\
+Storage + relative & \code{("SD card", ["Music","A"], "x.flac")} & \code{copy_file_to_device}, favorites plan\\
+Key string & \code{SD card/Music/A/x.flac} & protection sets, \code{library_index.device_key}\\
+\bottomrule
+\end{tabularx}
+\end{center}
+\code{tag_edit.device_target(path)} converts the first format to the second; \code{library_index.device_key(path)}
+converts it to the third. Use these; don't write a new converter.
+
+\section{Writing to the device: names, order, and where files go}
+\begin{itemize}
+\item \emph{Names.} The destination is built from album artist and album, made FAT32-safe (Chapter~\ref{ch:device}).
+\item \emph{One file at a time.} The Walkman's MTP stack is single-threaded, so copies are queued strictly.
+\item \emph{Storage routing.} Internal storage fills first; when its free space falls below the
+\code{STORAGE_BUFFER} (5 GB), new files go to the SD card. If both are full the run stops with a clear error. Each
+decision can be logged (\code{STORAGE_ROUTING_VERBOSE}), for example \code{[Router] track.mp3 -> SD card (214 GB free)}.
+\end{itemize}
+
+\section{Design principle: the device lies}\label{sec:lies}
+The project's first rule, learned many times: \emph{a command saying ``done'' is not evidence.} \code{adb push} has
+exited non-zero on success. MTP has reported success on a zero-byte copy. A scan has returned 0 files because USB
+hiccuped. So:
+\begin{itemize}
+\item after a copy, read the file back: size, and SHA-256 where the device has \code{sha256sum}
+(Section~\ref{sec:verify});
+\item if a scan says the device is empty, stop instead of ``fixing'' an empty library (Section~\ref{sec:halt});
+\item before deleting, check the file is what you think it is (Section~\ref{sec:delete}).
+\end{itemize}
+A size check alone catches a short copy but not a corrupted one of the right length; the SHA-256 adds that.
+
+\section{Other interfaces}
+\begin{center}
+\small
+\begin{tabularx}{\textwidth}{@{}P{5.4cm}P{4.4cm}L@{}}
+\toprule
+Interface & Direction & Described in\\
+\midrule
+Spotify API (\code{spotipy}) and public embed pages & intent $\to$ PC & Chapters~\ref{ch:env}, \ref{ch:sync}\\
+SpotiFLAC and the download sources; \code{ffmpeg} & audio $\to$ PC & Section~\ref{sec:download}\\
+Last.fm, Deezer, MusicBrainz, Discogs, Google, Gemini & metadata $\to$ PC & Section~\ref{sec:metadata}\\
+Deezer and MusicBrainz lookup, Cover Art Archive & metadata $\to$ PC, on request & Section~\ref{sec:lookup}\\
+\code{.m3u8} playlist files & PC $\to$ Sony player (on rescan) & Section~\ref{sec:playlists}\\
+UI automation of the favorite star & PC $\to$ Sony player & Section~\ref{sec:playlists}\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{summarycard}
+\begin{itemize}[leftmargin=*]
+\item ADB first, Windows COM as fallback, LocalSend currently broken; one router (\code{copy_file_to_device}).
+\item Quote every device path with \code{_shell_quote}.
+\item Three path formats; convert only with \code{device_target} and \code{device_key}.
+\item One copy at a time; internal storage first, SD card below the 5 GB buffer.
+\item ``Done'' is not evidence: read back, halt on empty scans, check before deleting.
+\end{itemize}
+\end{summarycard}
+
+\input{code_iface}
+
+%% ============================================================== 7
+\chapter{Data Design}\label{ch:data}
+\source{README \S12; previous revision \S6.}
+
+\begin{bigidea}
+Runtime data lives under \code{state/} (never in \code{src/}), in a handful of stores whose roles are fixed: the
+device snapshot, one SQLite database, the playlists-and-favorites plan, caches, and append-only journals.
+\end{bigidea}
+
+\section{Runtime data stores}
+\begin{center}
+\small
+\begin{longtable}{@{}P{4.6cm}P{5.2cm}P{2.8cm}P{3.2cm}@{}}
+\toprule
+Store & Contents & Written by & Read by\\
+\midrule
+\endhead
+\code{state/walkman_snapshot.json} & MediaStore listing of the device (path, \code{_size}, \code{date_modified}, basic tags)
+& \code{walkman_tree_gen.py} & scanner, \code{library_index}, GUI\\
+\code{state/.sync_state.db} & SQLite: per-file audit status and failure history; the \code{media_info} table
+(Section~\ref{sec:mediainfo}) & \code{sync_state}, \code{walkman_tag_scan} & \code{library_index}, audit\\
+\code{state/favorites_playlists_plan.json} & Source of truth for playlists and favorites (Section~\ref{sec:plan}) &
+\code{plan_edit.py}, GUI & playlist import, favorites apply, dedup, \code{device_delete}\\
+\code{state/device_delete_journal.jsonl} & One line per delete attempt, refused or not & \code{device_delete} & people, audits\\
+\code{state/.mk37_idempotency.jsonl} & Destructive operations already done & \code{mk37_wiring} & \code{mk37_wiring}
+(purged after 7 days)\\
+\code{state/thumbs/} & 160 px album covers (\code{<hash of folder>.jpg}) or \code{.none} markers & \code{walkman_tag_scan} &
+album grid\\
+\code{state/gui_prefs.json} & Library or Operator mode & GUI & GUI\\
+\bottomrule
+\end{longtable}
+\end{center}
+
+\section{Other runtime files}
+The README lists these further files. Each is safe to delete except \code{.env}; deleting a cache only makes the
+next run slower.
+\begin{center}
+\small
+\begin{tabularx}{\textwidth}{@{}P{5cm}L@{}}
+\toprule
+File & Contents\\
+\midrule
+\code{.env} & API keys (Chapter~\ref{ch:env}). Never share.\\
+\code{.spotify_auth_cache} & Spotify OAuth token; deleting it forces a browser login.\\
+\code{.spotify_metadata_cache.json} & Cached playlists and track facts.\\
+\code{.genre_cache.json} & Cached genre and year results; rebuilding takes 10 to 30 minutes.\\
+\code{.dedup_log.json} & Journal of the last 50 dedup runs, written \emph{before} any deletion.\\
+\code{sync_log.txt}, \code{missing_tracks.txt}, \code{audit_report.txt} & The last run's log, unresolved tracks,
+and audit changes.\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\section{The media\_info table}\label{sec:mediainfo}
+\begin{lstlisting}[language=SQL]
+CREATE TABLE IF NOT EXISTS media_info (
+    path TEXT PRIMARY KEY, size INTEGER, mtime INTEGER,
+    codec TEXT, bits INTEGER, rate INTEGER, bitrate INTEGER,
+    has_art INTEGER, scanned_at INTEGER);
+\end{lstlisting}
+\code{sync_state.save_media_info(rows)} and \code{sync_state.load_media_info()} open their own connection, so reading the
+table never triggers \code{sync_state.open_db()}'s migrations and crash recovery. The column list is
+\code{sync_state.MEDIA_COLS}.
+
+\section{The plan file}\label{sec:plan}
+\begin{lstlisting}
+{ "favorites": { "resolved": [ {"artist": "...", "title": "...",
+                                 "device": {"storage": "SD card", "parts": ["Music","A"],
+                                            "filename": "01.flac"}} ] },
+  "playlists": { "Chill": { "resolved": [ ... same entries, in order ... ] } } }
+\end{lstlisting}
+A playlist entry whose file is later moved still points at the old location, so the player shows a missing track
+until the plan entry is updated to the new path.
+
+\begin{summarycard}
+\begin{itemize}[leftmargin=*]
+\item Runtime data under \code{state/}, located through \code{config}; secrets in \code{.env}.
+\item One SQLite database; header facts in its \code{media_info} table.
+\item The plan file drives playlists, favorites and delete protection.
+\item Every delete and destructive operation is journaled; caches are disposable.
+\end{itemize}
+\end{summarycard}
+
+\input{code_data}
+
+%% ============================================================== 8
+\chapter{Safety Design}\label{ch:safety}
+\source{Previous revision \S7; README \S\S84, 96.}
+
+\begin{bigidea}
+There is exactly one approved, guarded way to delete, copy, replace or re-tag a file on the device, and each guard
+refuses what is never right, keeps a way back, checks the result, and journals it.
+\end{bigidea}
+
+\section{Rationale}
+The owner's library took months to curate, and some of it (favorites applied by roughly 18 hours of automated
+tapping) is expensive to rebuild. A wrong delete can't be undone from the PC. So the code is defensive in ways that
+might look excessive until you know the history.
+
+\section{Incidents that shaped the design}
+\begin{center}
+\small
+\begin{longtable}{@{}P{2.1cm}P{7.3cm}P{6.4cm}@{}}
+\toprule
+When & What happened & Rule it produced\\
+\midrule
+\endhead
+2026-09-06 & An audit was killed halfway through merging folders. Favorites protection existed, but at only 1 of the 4
+places that moved files. & A guard must cover \emph{every} path that reaches the action. Coverage bugs, not logic
+bugs, are the main danger.\\
+2026-09-07 & Overwriting a favorited FLAC deleted the old file \emph{before} the new copy succeeded. The push failed, and
+the file was gone. & Never destroy the original until the replacement is verified (Section~\ref{sec:overwrite}).\\
+until 2026-11-01 & The dedup guard that should have stopped deletes of ``alternate versions'' never actually ran. & Test
+the guard, not just the code it guards. The owner accepted the risk of past deletions.\\
+2026-11-29 & A link from a temporary git worktree into \code{state/} caused \code{git worktree remove --force} to delete the
+real \code{state/}. Fully recovered from a Windows shadow copy. & Never link real data into a throwaway folder; copy it.\\
+2026-11-29 & The ``delete only once'' log was never trimmed, so a path deleted once could never be deleted again, and
+the failure was reported as success. & See Section~\ref{sec:idem}.\\
+\bottomrule
+\end{longtable}
+\end{center}
+
+\section{The November 2026 simplification}
+The safety code had grown to 26 modules and about 11,000 lines (\code{mk34_*} to \code{mk39_*}, \code{mk15_*}). Many were
+never called. Some were ``ceremony'': the app issuing itself permission tokens, or several checks voting on whether a
+copy worked. That ceremony caused two outages, one of them a 100\% transfer failure across 1,963 albums. Phase 1
+removed about 6,900 lines and kept the guards that protect real deletes, copies and tag writes. Everything in the rest
+of this chapter is what remains, and all of it matters.
+
+\section{Approved paths}
+\begin{center}
+\small
+\begin{tabularx}{\textwidth}{@{}P{3.6cm}LP{4.2cm}@{}}
+\toprule
+To do this & Use this & Never this\\
+\midrule
+Delete a file on the device & \code{device_delete.delete(...)} & \code{adb shell rm}, \code{_rm_f}, Explorer deletes\\
+Copy a file to the device & \code{mtp_transfer.copy_file_to_device} / \code{adb_transfer.copy_file_to_device} & raw
+\code{adb push}\\
+Replace a file on the device & \code{copy_file_to_device(..., overwrite=True)} & delete, then push\\
+Check a copy & \code{mk37_wiring._verify_on_device} (through \code{transfer_via_legacy_with_quorum}) & trusting the exit
+code\\
+Write tags & mutagen, inside the gate's rules (Section~\ref{sec:gate}) & anything that bypasses
+\code{mk39_tag_write_gate}\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\section{The common guard pattern}
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[node distance=7mm, >={Stealth[length=2.4mm]},
+  st/.style={draw,thick,rounded corners=2pt,minimum width=5.6cm,minimum height=8mm,align=center,font=\small},
+  no/.style={draw,dashed,minimum width=4.2cm,minimum height=8mm,align=center,font=\small}]
+\node[st] (a) {Is this allowed?};
+\node[st,below=of a] (b) {Do it, with a way back\\(soft delete, sidecar copy)};
+\node[st,below=of b] (c) {Check it really happened};
+\node[st,below=of c] (d) {Journal it};
+\node[no,right=1.3cm of a] (ra) {Refuse, and log why};
+\node[no,right=1.3cm of c] (rc) {Report failure\\(never ``success'')};
+\node[font=\small,above=4mm of a] (r) {request};
+\draw[->,thick] (r) -- (a);
+\draw[->,thick] (a) -- node[right,font=\footnotesize]{yes} (b);
+\draw[->,thick] (b) -- (c);
+\draw[->,thick] (c) -- node[right,font=\footnotesize]{yes} (d);
+\draw[->,thick] (a) -- node[above,font=\footnotesize]{no} (ra);
+\draw[->,thick] (c) -- node[above,font=\footnotesize]{no} (rc);
+\end{tikzpicture}
+\caption{Every guard has this shape.}
+\end{figure}
+
+\section{Deleting: \texttt{device\_delete.delete}}\label{sec:delete}
+\begin{lstlisting}[language=Python]
+def delete(path, *, reason, hard=False, allow_protected=False) -> bool
+\end{lstlisting}
+\step1 \emph{Refuse what's never right.} The path must be a \emph{file} under a storage root (regex
+\verb!^(/storage/emulated/0|/sdcard|/storage/[^/]+)/(.+)$!), contain no \code{..}, and not be a directory.
+\step2 \emph{Refuse what's protected.} Favorited, playlisted or just-written files are refused unless the caller passes
+\code{allow_protected=True}. Only a few tools may: those that delete a favorite on purpose and re-star the replacement
+(\code{walkman_fav_upgrade}, \code{mislabel_redownload}), and moves where the copy is already verified.
+\step3 \emph{Soft by default.} \code{hard=False} moves the file into \code{<root>/Music/.deleted/<same sub-path>}, so it can
+be restored by hand. \code{hard=True} is a real \code{rm -f}, for one file only.
+\step4 \emph{One shell command that checks before acting.}
+\begin{lstlisting}[language=bash]
+if [ -d P ]; then echo IS_DIR
+elif [ ! -e P ]; then echo ABSENT
+else mkdir -p D && mv -f P D/ && echo DEL_OK; fi
+\end{lstlisting}
+The function returns \code{True} only on \code{DEL_OK} (or \code{ABSENT}: already gone is fine). It never raises, so one
+bad file can't crash a caller's loop.
+\step5 \emph{Journal.} Every attempt, refused or not, is one line in \code{state/device_delete_journal.jsonl}.
+
+\begin{example}[on-device check, 2026-11-29]
+Three attempts and their journal lines:
+\begin{lstlisting}
+{"path": ".../Music/_claude_device_check/claude_ping.bin", "mode": "soft", "result": "DEL_OK"}
+{"path": ".../Music/.deleted/_claude_device_check/claude_ping.bin", "mode": "soft",
+ "result": "refused", "why": "already in .deleted/ (pass hard=True)"}
+{"path": ".../Music/_claude_device_check", "mode": "hard", "result": "IS_DIR"}
+\end{lstlisting}
+\end{example}
+
+\begin{remark}[why soft by default]
+\code{device_scrub} used to hard-delete ``zero-byte stubs''. But the device's \code{stat} has misreported real tracks as 0
+bytes, so a ``stub'' could be a real song. Soft deletes make that mistake recoverable.
+\end{remark}
+
+\textsc{Accepted exceptions.} Windows MTP deletes (the no-ADB fallback), the deep-clean batch deletes (one ADB session
+for hundreds of files, already filtered by the dedup plan's protection) and internal temp-file cleanup don't go through
+\code{device_delete}. \code{docs/planning/phase1_audit.md} lists each with its reason.
+
+\section{Checking a copy: \texttt{\_verify\_on\_device}}\label{sec:verify}
+After a copy, one device command reads the size and, if the device has the tool, the SHA-256:
+\begin{lstlisting}[language=bash]
+stat -c %s P && (sha256sum -b P 2>/dev/null || echo NOSHA)
+\end{lstlisting}
+The result is one of \code{SHA256} (size and hash match), \code{SIZE} (size matches, no hash tool), \code{MISMATCH},
+\code{ABSENT} or \code{ERROR}. Only the first two count as success. Without \code{sha256sum}, a good copy returns \code{SIZE}
+and a copy one byte short returns \code{MISMATCH}; a corrupted copy of the right length would also return \code{SIZE}, which
+is why the hash is preferred.
+
+\begin{example}[why the storage matters]
+Before November 2026, verification always looked on the SD card. A song copied to internal storage was then
+``checked'' at \code{/storage/4A21-0000/Music/...}, where it isn't, and came back \code{ABSENT}: a false failure. Worse, if
+an older copy \emph{was} on the SD card, the check could pass for a copy that had actually failed. The fix: verify on the
+storage the copy went to (\code{storage_name}).
+\end{example}
+
+\begin{remark}[why not the old ``trust quorum'']
+It had several checkers vote on whether a copy worked. When the votes were weighed wrong, every transfer failed. A
+size check plus a hash is simpler and stronger: a hash match is evidence, not a vote.
+\end{remark}
+
+\section{Writing tags: the tag-write gate}\label{sec:gate}
+\code{mk39_tag_write_gate} patches \code{mutagen.FileType.save}, so \emph{every tag save in the process} goes through
+\code{gated_save_check}. Its rules:
+\begin{itemize}
+\item Writes to \emph{semantic} fields (genre, year, artist, \ldots) outside a ``mediation'' context are refused. This came
+from an incident where automatic genre guesses turned hundreds of tracks into ``Afrobeats''.
+\item Files under the system temp folder, the download folder, or a \code{.walkman_tmp} folder are \emph{local
+preparation} and pass. The device copy is replaced later by a verified push.
+\end{itemize}
+So the safe way to change a device file's tags is: copy it to a temp folder, edit there, push it back
+(Section~\ref{sec:tagedit}). Two more rules come from the owner, not the gate: \emph{genre is fill-only} (automatic passes
+only fill an empty or ``Unknown'' genre; the hand-edit sheet's ``Overwrite existing genre'' box is off by default), and
+\emph{MP3 stays ID3 v2.3}.
+
+\section{Replacing a file: safe overwrite}\label{sec:overwrite}
+\code{copy_file_to_device(..., overwrite=True)} never deletes first:
+\step1 Push to \code{<name>.__ovwtmp} (a sidecar) next to the original.
+\step2 Verify the sidecar.
+\step3 Only then remove the original and rename the sidecar into place.
+
+If Step 1 or 2 fails, the original is untouched and only a stale sidecar is left. Removing the original first is
+exactly what caused the 2026-09-07 incident.
+
+\section{Doing something once: the idempotency log}\label{sec:idem}
+\code{mk37_wiring.idempotent_destructive_op} records each destructive operation in \code{state/.mk37_idempotency.jsonl}, so a
+retried run doesn't repeat it. The operation ID is derived from the path.
+
+\begin{remark}[the bug fixed on 2026-11-29]
+The startup purge couldn't parse the log's line format (\code{<timestamp> OPERATION_EXECUTED {json}}), so nothing was
+ever removed. Since IDs come from paths, \emph{any} later file at the same path was skipped as ``already done'' and
+reported as a success. Now records older than 7 days are purged at startup, and the log lives in \code{state/}.
+\end{remark}
+
+\section{Stopping on nonsense: the halt gate}\label{sec:halt}
+\code{mk15_halt_gate} stops a run before its first destructive stage if the device inventory comes back with 0 files. An
+empty scan almost always means USB trouble, not an empty Walkman.
+
+\section{Review checklist for code that changes the device}\label{sec:checklist}
+\begin{enumerate}
+\item Does every path to the action go through the guard (Sections~\ref{sec:delete}--\ref{sec:overwrite})? Search for
+every caller.
+\item Is there a dry run, and is it the default?
+\item Is the change recoverable (soft delete, sidecar), or verified before the point of no return?
+\item Is a failure reported as a failure? (Grep the code for \code{return True} inside an \code{except}.)
+\item Does it skip favorited and playlisted files, or deliberately handle them?
+\item Is there a test that runs the guard with the device mocked?
+\end{enumerate}
+
+\begin{summarycard}
+\begin{itemize}[leftmargin=*]
+\item One guarded path per dangerous action: \code{device_delete}, \code{copy_file_to_device}, safe overwrite,
+\code{_verify_on_device}, the tag gate.
+\item Every guard: refuse, keep a way back, check, journal.
+\item Deletes are soft by default and never raise; copies count only as \code{SHA256} or \code{SIZE}.
+\item Replacements push a sidecar and verify before touching the original.
+\item Coverage of every caller, not cleverness, is what keeps files safe.
+\end{itemize}
+\end{summarycard}
+
+\input{code_safety}
+
+%% ============================================================== 9
+\chapter{Component Design I: Getting Music onto the Device}\label{ch:sync}
+\source{README \S\S7 (Stages 0--5), 8, 98--100.}
+
+\begin{bigidea}
+For each track the owner wants, the system decides whether the device already has it, downloads it from a free
+lossless source if not, looks up the genre and year Spotify won't give, writes clean tags on a local copy, and only then
+pushes it.
+\end{bigidea}
+
+\section{Downloading}\label{sec:download}
+\code{downloader.py} compares the owner's Spotify playlists with the device. Anything missing is a download candidate.
+
+\step1 \emph{Resolve.} \code{SpotiFLAC} turns a Spotify track URL into a lossless source: TIDAL, then Qobuz, then Monochrome,
+then QQDL. A track no source has is written to \code{missing_tracks.txt} and the run moves on.
+\step2 \emph{Convert.} A download that arrives as \code{.m4a} is converted by \code{ffmpeg} to FLAC.
+\step3 \emph{Album or track?} With \code{DOWNLOAD_STRATEGY = "auto"}, if 3 or more tracks of one album are missing, or the album
+itself is saved in Spotify, the whole album is downloaded in one request. Otherwise tracks are fetched one by one.
+\step4 \emph{Stage, then clean up.} Files land in a temporary staging folder and are deleted after they are tagged and
+transferred, so nothing accumulates on the PC.
+\step5 \emph{Protect the PC's disk.} Downloads stop if free space would fall below \code{REBUILD_PC_MIN_FREE_GB} (10 GB).
+
+\section{Metadata: genre and year}\label{sec:metadata}
+\subsection{Why so many sources}
+Spotify's developer API returns \code{403 Forbidden} for artist genres, and even when it worked the genres were
+artist-level and coarse. So \code{genre_client.py} runs two independent waterfalls, stopping at the first confident
+answer and caching every result in \code{.genre_cache.json}.
+
+\begin{center}
+\small
+\begin{tabularx}{\textwidth}{@{}lP{3cm}LP{3cm}@{}}
+\toprule
+Order & Genre source & Why it is in this position & Year source\\
+\midrule
+1 & Last.fm & Crowdsourced tags: the most culturally specific labels, best underground coverage & MusicBrainz
+(stores the \emph{first} release date, not the reissue date)\\
+2 & Deezer & Fast, free, good mainstream coverage; stable album-level genres & Discogs (vinyl, older releases)\\
+3 & MusicBrainz & Authoritative; limited to 1 request a second (\code{sleep(1.1)}) & Deezer (reliable from 1980)\\
+4 & Discogs & The deepest style taxonomy (electronic, hip-hop, jazz) & Last.fm (often the upload year)\\
+5 & Google knowledge panel & Added because African and Caribbean subgenres (Afrobeats, Amapiano, Bongo Flava, Kompa) are
+missing from the music APIs & Spotify \code{release_date}, last resort\\
+6 & Gemini AI & Last resort for truly obscure artists; capped at 5 s per call & ---\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\textsc{Speed.} Last.fm and Deezer run in parallel (\code{GENRE_WORKERS}, 50 threads), so a whole library takes minutes.
+MusicBrainz and Discogs are rate-limited and run sequentially, only for the tracks the fast phase missed.
+
+\subsection{Normalisation}
+Raw answers disagree, so a large map in \code{genre_client.py} turns them into canonical tags:
+\begin{center}
+\small
+\begin{tabular}{@{}ll@{\qquad}ll@{}}
+\toprule
+Raw string & Canonical & Raw string & Canonical\\
+\midrule
+afropop, afro-pop, afro pop & Afrobeats & hip hop, hip-hop & Hip-Hop\\
+nigerian pop, west african pop & Afrobeats & gangsta rap & Hip-Hop\\
+trap music, southern trap & Trap & & \\
+\bottomrule
+\end{tabular}
+\end{center}
+The target is the \emph{second-most-specific} subgenre: specific enough to be useful when browsing by genre on the
+Walkman, broad enough to group related tracks (``Amapiano'', not ``Piano Log''; ``Hip-Hop'', not ``Detroit Conscious
+Rap'').
+
+\begin{careful}[Genre is fill-only]
+Automatic passes only fill an empty or ``Unknown'' genre; they never overwrite one. Overwriting once spread a wrong
+genre across hundreds of tracks (Section~\ref{sec:gate}).
+\end{careful}
+
+\section{Is the track already on the device? Matching}\label{sec:matching}
+\subsection{The device index}
+The first version kept a flat list of titles, so any ``Intro'' anywhere counted as present and real tracks were skipped.
+Now \code{device_library.py} indexes every file as
+\[
+(\text{normalised artist},\ \text{normalised album})\ \longmapsto\ \{\text{track titles in that folder}\}.
+\]
+
+\subsection{Normalising a name, step by step}
+\step1 Unicode NFKD decomposition. \step2 Convert to ASCII. \step3 Lower-case. \step4 Strip a leading ``the'', ``a'' or ``an''.
+\step5 Collapse whitespace.
+
+\begin{example}
+``The Weeknd'' $\to$ ``weeknd''; ``Björk'' $\to$ ``bjork''; and ``Jay-Z'' and ``Jay Z'' both reduce so that they match
+(the README's example is ``jay z'').
+\end{example}
+
+\subsection{Two passes}
+\textsc{Pass 1, exact.} Look up \code{artist|album|title}, all normalised. Found means present.
+
+\textsc{Pass 2, title with an artist guard.} Look up the title alone, but accept it only if at least one word of the device
+file's artist appears in the Spotify artist. This catches spelling variants while rejecting an unrelated song with the
+same title.
+
+\textsc{In-flight update.} A file copied during the run is added to the index at once, so a track on two playlists is
+copied once.
+
+\subsection{The duration guard}
+A same-titled cover, remix or unrelated song can still pass both checks. Link sync (Section~\ref{sec:linksync}) therefore
+compares the file's real audio duration with the track's known length before accepting it; a mismatch is treated as
+missing and re-downloaded. The README notes that the main pipeline does not yet have this guard (\code{task_plan.md},
+Task 44).
+
+\section{Writing tags}\label{sec:tagrules}
+Tags are written on a temporary local copy, never on the device (MTP can only copy whole files, and the tag gate allows
+local preparation). Then the copy is pushed.
+\begin{center}
+\small
+\begin{tabularx}{\textwidth}{@{}P{3.6cm}L@{}}
+\toprule
+Tag & Rule\\
+\midrule
+\code{TITLE} & Featured artists go here: ``Jumpman (feat.\ Future)''.\\
+\code{ARTIST} & Primary artist only, so ``Drake'' never splinters into ``Drake ft.\ Future''.\\
+\code{ALBUMARTIST} & Always written; the Walkman needs it to group albums.\\
+\code{ALBUM}, \code{TRACKNUMBER}, \code{DISCNUMBER} & From Spotify.\\
+\code{DATE}/\code{YEAR}, \code{GENRE} & From the metadata waterfalls; genre fill-only.\\
+\code{POPM} (MP3) / \code{RATING} (FLAC) & Maximum value for Liked Songs, as a rating marker.\\
+Cover & Embedded, baseline JPEG, at most 500 px.\\
+Format & MP3 saved as ID3 v2.3.\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\section{Link sync: one link instead of a full sync}\label{sec:linksync}
+\code{walkman_link_sync.py} syncs a single Spotify track, album or public playlist link, from the Tools panel (a dry-run
+and an EXECUTE button) or the command line:
+\begin{lstlisting}
+python cli_runner.py run-tool walkman_link_sync.py --url "<link>" [--dry-run]
+\end{lstlisting}
+\begin{itemize}
+\item \emph{Resolving.} Spotify's API first; because of the 403 restriction (Chapter~\ref{ch:env}) it currently falls back to
+the public embed page. The embed page stops at 100 tracks, so for larger playlists the tool finds a Deezer mirror and
+\emph{verifies} it by comparing a sample of tracks before using it. A live 246-track playlist came back complete.
+\item \emph{Tags at download time.} Genre, cover, title, artist, album, year and track number are written before the file
+lands. A single with no parent album takes its own title as the album name.
+\item \emph{Already-present tracks are refreshed}, not skipped: pulled, re-tagged and pushed back.
+\item \emph{Duration guard} against same-titled wrong recordings (above).
+\item A playlist link also writes an \code{.m3u8}; the player needs \emph{Update database} to show it.
+\end{itemize}
+
+\begin{summarycard}
+\begin{itemize}[leftmargin=*]
+\item Downloads: SpotiFLAC $\to$ TIDAL, Qobuz, Monochrome, QQDL; whole albums when 3 or more tracks are missing.
+\item Genre: Last.fm, Deezer, MusicBrainz, Discogs, Google, Gemini. Year: MusicBrainz first. Both cached and normalised.
+\item Matching: normalised (artist, album) $\to$ titles; exact pass, then title with an artist guard; duration guard in
+link sync.
+\item Tags on a local copy: primary artist only, features in the title, ALBUMARTIST always, ID3 v2.3.
+\end{itemize}
+\end{summarycard}
+
+\input{code_sync}
+
+%% ============================================================== 10
+\chapter{Component Design II: Knowing and Editing the Library}\label{ch:library}
+\source{Previous revision \S\S8.1--8.4.}
+
+\section{Library scanner: reading audio quality without copying files}
+
+\begin{bigidea}
+The scanner reads only the first 512 KB of each file over ADB, decodes the quality facts itself, and rescans only
+files whose size or modified time changed.
+\end{bigidea}
+
+\subsection{Why}
+The old ``Lossless'' page assumed every \code{.flac} was high resolution. It wasn't. Showing real quality (bit depth and
+sample rate) needs each file's header. Copying 11,701 files (hundreds of GB) to the PC to read a few bytes of each would
+take hours.
+
+\subsection{Why the start of the file is enough}
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,font=\footnotesize]
+\draw[thick] (0,0) rectangle (1.3,0.8); \node at (0.65,0.4) {\texttt{fLaC}};
+\draw[thick,fill=black!10] (1.3,0) rectangle (5.0,0.8); \node at (3.15,0.4) {STREAMINFO (34 B)};
+\draw[thick] (5.0,0) rectangle (12.0,0.8); \node at (8.5,0.4) {other blocks: tags, PICTURE (cover)};
+\draw[thick] (12.0,0) rectangle (15.4,0.8); \node at (13.7,0.4) {audio frames \ldots};
+\node[below] at (0.65,0) {bytes 0--3};
+\node[below] at (3.15,0) {bytes 8--41};
+\node[below] at (8.5,0) {usually within the first $\sim$200 KB};
+\draw[decorate,decoration={brace,amplitude=5pt}] (0,1.0) -- (12.0,1.0) node[midway,above=5pt]{inside the first 512 KB};
+\end{tikzpicture}
+\caption{Layout of a FLAC file. Everything except the audio is near the front.}
+\end{figure}
+
+\subsection{Decoding STREAMINFO, step by step}
+mutagen refuses a FLAC whose cover runs past the end of the 512 KB cut, so the scanner reads STREAMINFO itself. After the
+10 bytes of block and frame sizes comes one 64-bit big-endian number:
+\[
+\underbrace{\text{sample rate}}_{20\text{ bits}}\ \big|\ \underbrace{\text{channels}-1}_{3}\ \big|\
+\underbrace{\text{bits per sample}-1}_{5}\ \big|\ \underbrace{\text{total samples}}_{36}
+\]
+\begin{lstlisting}[language=Python]
+x = int.from_bytes(b[18:26], "big")
+rate = x >> 44                        # top 20 bits
+bits = ((x >> 36) & 0x1F) + 1         # next 5 bits after the 3 channel bits
+\end{lstlisting}
+
+\begin{example}[24-bit / 96 kHz stereo]
+\step1 Sample rate 96{,}000 is \texttt{0001 0111 0111 0000 0000} (20 bits).
+\step2 Channels: 2, stored as 1 = \texttt{001}.
+\step3 Bits per sample: 24, stored as 23 = \texttt{10111}.
+\step4 The top 28 bits of \code{x} are \texttt{00010111011100000000 001 10111}. Shifting right by 44 keeps the first 20
+bits: 96{,}000. Shifting right by 36 and masking with \code{0x1F} keeps \texttt{10111} = 23; plus 1 gives 24.
+\end{example}
+
+\begin{example}[reading it the other way]
+The bytes at offset 18 begin \texttt{0A C4 42 F0}. As bits: \texttt{0000 1010 1100 0100 0100 | 001 | 01111 | \ldots}. The
+first 20 bits are \code{0x0AC44} = 44{,}100 Hz; \texttt{001} means 2 channels; \texttt{01111} = 15, plus 1 = 16. CD quality,
+16/44.1.
+\end{example}
+
+The same loop walks the following metadata blocks. Each starts with 4 bytes: a ``last block'' bit, a 7-bit type
+(6 = PICTURE) and a 24-bit length. Finding type 6 means the file has a cover, even if the cover itself is cut off.
+
+\subsection{Choosing the head size}
+The plan's rule was to time 200 files before committing to all 11,701:
+\begin{center}
+\small
+\begin{tabular}{@{}lccccl@{}}
+\toprule
+Head & 200 files & Per file & Whole library & Covers detected correctly\\
+\midrule
+512 KB & 12 s & 0.06 s & $\sim$11 min & yes (7 of 200 really have none)\\
+64 KB & 8 s & 0.04 s & $\sim$8 min & no (46 of 200 wrongly ``no cover'')\\
+\bottomrule
+\end{tabular}
+\end{center}
+512 KB costs 3 more minutes once and gets covers right, so it stayed.
+
+\subsection{Incremental rescans}
+A rescan only reads files that changed. Android's media index already knows each file's \code{_size} and
+\code{date_modified}, and \code{walkman_tree_gen.py} saves both in the snapshot. A file is read only if
+\[
+\text{not cached}\ \ \lor\ \ \text{cached size}\ne\texttt{\_size}\ \ \lor\ \ \text{cached mtime}\ne\texttt{date\_modified},
+\]
+so a rescan costs about $T\approx0.06\text{ s}\times(\text{changed files})$. Forty new albums of 12 tracks is 480 files,
+about 29 s, plus at most 40 cover pulls.
+
+\begin{example}
+First full scan: 11,501 files, about 11 minutes. The next run (one cover per album still missing): 3,867 files, 291 s. The
+run after that: 0 files, under a second.
+\end{example}
+
+\begin{remark}
+Android 9's media index calls the column \code{_size}. The first attempt asked for \code{size} and failed with
+\code{no such column}. Check column names against the real device.
+\end{remark}
+
+\subsection{Results and the Hi-Res rule}\label{sec:hires}
+Results go into \code{media_info} (Section~\ref{sec:mediainfo}); \code{library_index.load()} joins the snapshot with it by path.
+\begin{lstlisting}[language=Python]
+def is_hires(r):   # lossless AND above CD quality
+    lossless = (r.get("codec") or r.get("ext","").lstrip(".")) in LOSSLESS
+    return lossless and ((r.get("bits") or 0) > 16 or (r.get("rate") or 0) > 48000)
+\end{lstlisting}
+Lossless comes first: a 24-bit label on lossy audio (AAC) does not carry 24-bit detail, so it is not Hi-Res. A 24-bit /
+44.1 kHz FLAC is.
+
+\begin{example}[the real library, 2026-11-29]
+Quality is known for 11,689 of 11,701 tracks.
+\begin{center}
+\small
+\begin{tabular}{@{}lr@{}}
+\toprule
+FLAC quality & Tracks\\
+\midrule
+16-bit / 44.1 kHz (CD) & 2,161\\
+24 / 44.1 & 887\\
+24 / 48 & 339\\
+24 / 88.2 & 25\\
+24 / 96 & 166\\
+24 / 192 & 2\\
+\midrule
+Hi-Res total & 1,419\\
+\bottomrule
+\end{tabular}
+\end{center}
+A spot check pulled four random whole files and read them on the PC; all four matched the scan (24/96, 16/44.1, 24/44.1
+and MP3 128k).
+\end{example}
+
+\begin{remark}[a bug found on the way]
+The scanner had pointed at \code{src/walkman_snapshot.json} since the September reorganisation, but the file lives in
+\code{state/}. Every run had exited with ``snapshot not found'', and nobody noticed because nothing used its results. Paths
+come from \code{config}.
+\end{remark}
+
+\subsection{Album covers for the grid}
+While the head is on the PC, the scanner saves a 160-pixel JPEG of the cover, one per album folder, in
+\code{state/thumbs/<hash of folder>.jpg}. Folders with no art get a \code{.none} marker so they aren't pulled again. Result:
+3,360 covers, 507 folders without art.
+
+\begin{summarycard}
+\begin{itemize}[leftmargin=*]
+\item Read 512 KB heads over ADB: about 0.06 s a file, 11 minutes for the whole library once.
+\item STREAMINFO: rate = top 20 bits; bits per sample = 5-bit field + 1.
+\item Rescan only when \code{_size} or \code{date_modified} changed.
+\item Hi-Res = lossless and (over 16-bit or over 48 kHz): 1,419 tracks.
+\end{itemize}
+\end{summarycard}
+
+\section{Desktop application}
+
+\begin{bigidea}
+A CustomTkinter app with a read-only Library mode for browsing and an Operator mode for every pipeline and tool; the
+browsing pages never touch the device.
+\end{bigidea}
+
+\subsection{Modes}
+\begin{itemize}
+\item \emph{Library mode} (the default): Overview, Search, All Songs, Albums, Artists, Hi-Res, Favorites \& Playlists, Backup
+\& Restore, Settings. These pages never touch the device: they read the snapshot, \code{media_info}, the plan file and the
+cached covers.
+\item \emph{Operator mode}: all 20 pages, including every pipeline and curation tool (Chapter~\ref{ch:arch}).
+\end{itemize}
+The mode is remembered in \code{state/gui_prefs.json}. Library pages never call ADB, so browsing cannot collide with a
+tool's ADB session (see the project memory note on concurrent sessions) and never depends on a device that may be in
+the middle of an operation (Section~\ref{sec:lies}).
+
+\subsection{Page anatomy}
+Each library page is a table (\code{ttk.Treeview}), a search box, and an \emph{Inspector} on the right. Selecting a song
+fills it with \code{library_index.inspect(row, memberships)}: tags, format and quality, cover status, storage, favorite,
+and playlists. It also offers actions: Edit tags, Add to playlist, Queue as
+favorite. A log pane shows progress; during a spiral run the stats bar only updates at the end (Chapter~\ref{ch:limits}).
+
+\subsection{The album grid: drawing only what is visible}
+Drawing 3,991 album tiles with covers at once would be slow and memory-hungry, so the grid draws only visible tiles.
+With tile width $w=180$ px, tile height $h=230$ px and $c=\lfloor\text{canvas width}/w\rfloor$ columns,
+\[
+\text{first}=\Big\lfloor\frac{\text{scroll top}}{h}\Big\rfloor c,\qquad
+\text{last}=\Big(\Big\lfloor\frac{\text{scroll top}+\text{canvas height}}{h}\Big\rfloor+1\Big)c .
+\]
+\begin{example}
+Canvas 1,160 px wide, so $c=6$. Scrolled to $y=2{,}300$ with a 750 px view:
+\step1 first $=\lfloor2300/230\rfloor\times6=10\times6=60$.
+\step2 last $=(\lfloor3050/230\rfloor+1)\times6=(13+1)\times6=84$.
+\step3 24 tiles are drawn, not 3,991. Covers load as tiles scroll into view and are cached.
+\end{example}
+
+\subsection{Startup}
+Library pages build on first visit. The $\sim$100 tool rows of Operator mode are built just after the window first paints
+(\code{_ensure_tools}), or at once if a tool page is opened first. Measured on 2026-11-29: about 7.6 s, down from 9 to
+10 s. The target of under 3 s is not met; most of the rest is CustomTkinter drawing rounded widgets.
+
+\begin{summarycard}
+\begin{itemize}[leftmargin=*]
+\item Library mode (default) is read-only and device-free; Operator mode exposes every tool.
+\item Pages = table + search + Inspector.
+\item The album grid draws only visible tiles (24 instead of 3,991 in the example).
+\item Startup about 7.6 s; target 3 s not met.
+\end{itemize}
+\end{summarycard}
+
+\section{Tag editor}\label{sec:tagedit}
+
+\begin{bigidea}
+A hand edit is applied to a temporary copy of the file, and the device file is replaced only after that copy has
+been pushed and verified.
+\end{bigidea}
+
+\subsection{The flow (\texttt{tag\_edit.edit\_on\_device})}
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[node distance=5mm, >={Stealth[length=2.4mm]},
+  st/.style={draw,thick,rounded corners=2pt,minimum width=6.6cm,minimum height=7mm,align=center,font=\small},
+  note/.style={font=\footnotesize,align=left,anchor=west}]
+\node[st] (a) {1. \texttt{adb pull} the device file to a temp folder};
+\node[st,below=of a] (b) {2. \texttt{apply(changes)} on the copy};
+\node[st,below=of b] (c) {3. \texttt{copy\_file\_to\_device(overwrite=True)}};
+\node[st,below=of c] (d) {4. \texttt{\_verify\_on\_device}: \texttt{SHA256} or \texttt{SIZE}};
+\node[st,below=of d] (e) {5. log ``OK (SHA256)'' or ``VERIFY FAILED''};
+\foreach \u/\v in {a/b,b/c,c/d,d/e} \draw[->,thick] (\u) -- (\v);
+\node[note] at ([xshift=4mm]b.east) {the tag gate allows it: temp folder};
+\node[note] at ([xshift=4mm]c.east) {sidecar, verify, swap (Section~\ref{sec:overwrite})};
+\node[note] at ([xshift=4mm]d.east) {Section~\ref{sec:verify}};
+\end{tikzpicture}
+\caption{Editing tags on a device file.}
+\end{figure}
+Editing in a temp folder keeps the work inside the folders the tag gate treats as local preparation and leaves the
+PC's caches, such as \code{state/media_cache/}, untouched.
+
+\subsection{Rules enforced by \texttt{apply()}}
+\begin{itemize}
+\item Only fields the user actually changed are written (the form starts from the snapshot values).
+\item Genre is fill-only unless \code{overwrite_genre=True}.
+\item MP3 is saved as ID3 v2.3.
+\item A new cover goes through \code{cover_art} (PNG in, baseline JPEG of at most 500 px out).
+\end{itemize}
+Album edits apply the shared fields (artist, album, album artist, year, genre, disc) to every track and can renumber
+tracks $1..N$ in the current order (\code{tag_edit.album_changes}).
+
+\begin{example}[round-trip test, 2026-11-29]
+A generated 3-second FLAC was pushed to a test folder, its title changed from ``Before'' to ``After'' and a genre filled.
+The device copy then matched the edited file by SHA-256:
+\code{[TagEdit] OK (SHA256) ...: {'title': 'After', 'genre': 'Jazz'}}. The test file was then hard-deleted through
+\code{device_delete}. The Sony player shows the change after its own \emph{Update database} rescan, which the owner runs on
+the Walkman.
+\end{example}
+
+\subsection{The lookup picker}\label{sec:lookup}
+``Look up\ldots'' asks Deezer and MusicBrainz for matching releases and lists them: artist, album, year, genre, track
+count. \emph{Nothing is applied automatically.} Picking a row fills the form, and the cover comes from the release's art
+(Deezer, or the Cover Art Archive for MusicBrainz). The user still presses Save.
+
+\begin{remark}[why not apply the best match automatically]
+The genre incident in Section~\ref{sec:gate}. Automatic guesses are how wrong data spreads across hundreds of files. A
+person choosing from a list is the ``mediation''.
+\end{remark}
+
+\begin{summarycard}
+\begin{itemize}[leftmargin=*]
+\item Pull to temp, edit, safe-overwrite, verify: the device changes only after a verified push.
+\item Only changed fields are written; genre is fill-only unless overridden; MP3 stays ID3 v2.3.
+\item Lookups suggest; a person chooses.
+\end{itemize}
+\end{summarycard}
+
+\section{Playlists and favorites}\label{sec:playlists}
+
+\begin{bigidea}
+Because the player's database can't be written, playlists and favorites are both driven from one plan file on the PC,
+which three tools read.
+\end{bigidea}
+
+\subsection{Consumers of the plan file}
+\begin{center}
+\small
+\begin{tabularx}{\textwidth}{@{}P{5.2cm}L@{}}
+\toprule
+Tool & Uses the plan to\\
+\midrule
+\code{walkman_playlist_import.py} & write each playlist as an \code{.m3u8} file the player imports on rescan\\
+\code{walkman_favplaylist_apply.py} & tap the star on each favorite by UI automation; it checks the star first,
+because the star is a toggle and a second tap would remove it\\
+\code{walkman_dedup}, \code{device_delete} & protect every listed file from deletion\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{The editors (\texttt{plan\_edit.py})}
+The playlist editor opens a playlist from the plan and lets the user add songs, reorder them, move one to the top, remove
+one, and remove repeats. Save writes the plan (keeping a \code{.bak}); ``Save + send'' also pushes the \code{.m3u8}. A playlist
+file is just relative paths, with forward slashes (backslashes make playlists show up empty):
+\begin{lstlisting}
+#EXTM3U
+B/2.mp3
+A/1.flac
+\end{lstlisting}
+``Queue as favorite'' adds the song to the plan, and the next favorites run stars it. ``Remove from favorites queue'' only
+removes it from the plan. \emph{The favorites run never un-stars a song}, so a star already on the device stays until it is
+tapped off on the Walkman. The GUI says this. After any run, the owner taps \emph{Update database} in the Music app to load
+new playlists.
+
+\begin{summarycard}
+\begin{itemize}[leftmargin=*]
+\item \code{state/favorites_playlists_plan.json} is the single source of truth.
+\item Playlists: \code{.m3u8} with forward slashes, imported on rescan. Favorites: starred by UI automation, checked first.
+\item The tool adds stars but never removes them.
+\end{itemize}
+\end{summarycard}
+
+\input{code_library}
+
+%% ============================================================== 12
+\chapter{Verification and Testing}\label{ch:testing}
+\source{Previous revision \S9; README \S4.6.}
+
+\begin{bigidea}
+The suite is not green, so the rule is ``no new failures compared with the last baseline'', with each test file run in
+its own process and the real device fenced off.
+\end{bigidea}
+
+\section{Status and acceptance rule}
+There are about 1,500 tests. About 647 fail and 28 error, and they did before November 2026 (old script-style tests, tests
+for deleted features, network tests). So the acceptance rule is:
+\begin{rulebox}
+No new failures compared with the last baseline.
+\end{rulebox}
+
+\section{Running the suite}
+Run each test file in its own process with a time limit. One bad file can hang or pollute the others (one test used to talk
+to the real device over MTP when it was imported):
+\begin{lstlisting}
+python tests/run_per_file.py . results.json             # per-file pytest, 300 s limit each, JUnit XML
+python tests/compare_runs.py results.json baseline.json # NEW run first, then the baseline
+\end{lstlisting}
+\code{compare_runs.py} prints the totals and every \code{NEW FAIL} / \code{NOW PASSES} line. The argument order matters: swapped, a
+regression shows up as ``NOW PASSES''.
+
+\textsc{Fence off the device.} Set \code{ANDROID_SERIAL} to a fake serial while testing, so a test that forgot a mock fails instead
+of touching the Walkman:
+\begin{lstlisting}
+$env:ANDROID_SERIAL = 'no-device-during-tests'
+\end{lstlisting}
+
+\section{Testing device code}
+Mock \code{adb_transfer._adb_cmd} and check the command string. From \code{tests/test_transfer_verify.py}:
+\begin{lstlisting}[language=Python]
+def test_internal_storage_path(song, device):
+    p, h = song
+    device["out"] = f"5000\n{h}\n"                 # what the fake device "prints"
+    assert w._verify_on_device(str(p), "Music/A/01 Song.flac",
+                               storage_name="Internal shared storage") == "SHA256"
+    assert "'/storage/emulated/0/Music/A/01 Song.flac'" in device["cmds"][0]
+\end{lstlisting}
+Then test once on the real device with a \emph{generated test file in a test folder}, never with the owner's music, and clean
+it up through \code{device_delete}. Before any long live run, run \code{preflight_check.py} (Chapter~\ref{ch:env}).
+
+\begin{summarycard}
+\begin{itemize}[leftmargin=*]
+\item Acceptance = no new failures against the baseline.
+\item \code{run_per_file.py}, then \code{compare_runs.py NEW BASELINE} (order matters).
+\item \code{ANDROID_SERIAL} set to a fake value during tests.
+\item Mock \code{_adb_cmd}; real-device checks use generated files only.
+\end{itemize}
+\end{summarycard}
+
+%% ============================================================== 13
+\chapter{Extension Procedures}\label{ch:extend}
+
+\section{Adding a curation tool}
+\begin{enumerate}
+\item Write \code{src/walkman_<name>.py} with \code{--execute} (dry run is the default) and a \code{--limit}.
+\item Deletes through \code{device_delete}; copies through \code{copy_file_to_device}; skip protected files.
+\item Add it to \code{_RUN_TOOL_OK} in \code{cli_runner.py}.
+\item Add a dry-run and an EXECUTE button in \code{main.py}'s \code{_build_tools_panel}.
+\item Add a test with ADB mocked. Run it once for real with \code{--limit 1}.
+\end{enumerate}
+
+\section{Adding a fact to the library (for example, ``has lyrics'')}
+\begin{enumerate}
+\item Add a column: put it in the \code{media_info} \code{CREATE TABLE}, add an \code{ALTER TABLE ... ADD COLUMN} (existing databases
+already have the table), then add the name to \code{sync_state.MEDIA_COLS}.
+\item Fill it in \code{walkman_tag_scan.scan_track} / \code{_media_row}.
+\item Copy it in \code{library_index.load()} and show it in \code{inspect()}.
+\item Rescan with \code{--full} once.
+\end{enumerate}
+
+\section{Adding a GUI page}
+\begin{enumerate}
+\item Add the name to \code{NAV} (and to \code{LIBRARY_MODE_PAGES} if browsers should see it).
+\item For a table page, add \code{(columns, view_function)} to \code{LIBRARY_VIEWS}. The page builds itself on first visit.
+\item Keep it read-only. Anything that writes to the device needs a confirmation dialog and a guarded path.
+\end{enumerate}
+
+\section{Anything that writes to the device}
+Work through the checklist in Section~\ref{sec:checklist} before writing code. Then plan: \code{docs/planning/}, the
+\emph{planning-with-files} notes, and the \emph{ponytail} rule: reuse what exists and write the least code that works.
+
+%% ============================================================== 14
+\chapter{Design Rationale}\label{ch:rationale}
+
+\begin{center}
+\small
+\begin{longtable}{@{}P{4.4cm}P{4.2cm}P{7.2cm}@{}}
+\toprule
+Decision & Alternatives considered & Why this one\\
+\midrule
+\endhead
+One \code{device_delete}, soft by default & Keep about 20 delete functions, each with its own checks & Coverage was the
+recurring bug; one path is checkable. Soft makes mistakes recoverable.\\
+Size + SHA-256 instead of the trust quorum & Fix the vote weights & A hash is proof; the vote caused a 100\% outage. About 60
+lines replaced about 1,200.\\
+Delete the capability-token layer & Keep it & It guarded against ``code that bypasses walkman\_sync'', which code review covers;
+its token expiring blocked 2,688 transfers.\\
+ADB as primary transport & Windows COM & Synchronous, Unicode-safe, clear errors; COM is asynchronous and fails silently.\\
+Router for all copies (\code{copy_file_to_device}) & Each caller picks a backend & Adding or switching a backend touches one
+function.\\
+Read 512 KB heads, not whole files & Pull every file; or trust the extension & Whole files: hours. The extension can't tell
+16-bit from 24-bit.\\
+SQLite table in the existing DB & A new JSON file & Incremental updates and joins; one database to back up.\\
+Header cache keyed by MediaStore size + mtime & Hash every file & Hashing needs the whole file; size + mtime change whenever the
+file does.\\
+Album grid draws only visible tiles & Draw all 3,991 & Speed and memory.\\
+Tag edits on a temp copy + safe push & Edit tags on the device in place & No tool edits tags on an Android device safely in place;
+the temp copy also satisfies the tag gate.\\
+Primary artist only; features in the title & Write ``Artist ft.\ X'' & Keeps albums from splintering in the player.\\
+Six-source genre waterfall, normalised & Spotify genres & Spotify blocks them, and they are coarse.\\
+Playlists/favorites edited in the plan file & Write the player's database & Impossible without root; the plan already feeds three
+tools.\\
+Free sources only; hi-res source parked & Qobuz/Tidal accounts & The owner's rule. A 100-album test found 1 album free, legal and
+real on Bandcamp.\\
+Keep Sony's player; no companion app & Own now-playing app (the retired Walkman Skin) & The stock player sounds and works better; see
+Appendix~\ref{app:retired}.\\
+Genre fill-only; manual override off by default & Overwrite with ``better'' genres & Overwriting spread wrong genres across
+hundreds of tracks once.\\
+\bottomrule
+\end{longtable}
+\end{center}
+
+\section{Constraint traceability}
+\begin{center}
+\small
+\begin{tabularx}{\textwidth}{@{}P{4.2cm}L@{}}
+\toprule
+Constraint & Design elements that satisfy it\\
+\midrule
+Free sources only & Download waterfall (Section~\ref{sec:download}); hi-res source parked (Chapter~\ref{ch:limits})\\
+FLAC preferred & \code{format_target.py}; lossless sources first; Hi-Res reporting from real headers
+(Chapter~\ref{ch:library})\\
+Unattended & Tools as subprocesses; dry-run defaults; halt gate instead of prompts; \code{preflight_check.py} before long runs\\
+Never silently lose a file & \code{device_delete} (soft, journaled), \code{_verify_on_device}, safe overwrite, idempotency log, halt
+gate, tag gate, favorites protection (Chapter~\ref{ch:safety})\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+%% ============================================================== 15
+\chapter{Known Limitations and Open Items}\label{ch:limits}
+\source{Previous revision \S12 (2026-11-29); README \S\S96, 100 (dates given).}
+
+\begin{center}
+\small
+\begin{longtable}{@{}P{5.4cm}P{4.4cm}P{6cm}@{}}
+\toprule
+Item & Status & Next step\\
+\midrule
+\endhead
+GUI startup about 7.6 s (target 3 s) & Open & Replace CustomTkinter rounded widgets in the dock and Overview with plain Tk.\\
+Tag edits and new playlists in the Sony player & Need the player's \emph{Update database} & Owner runs it after a run or an edit.\\
+Favorites can't be removed by the tool & By design (the star is a toggle) & Un-star on the device.\\
+\textsc{Reorganise} doesn't protect favorited and playlisted files the way \textsc{Curate library} does (README, 2026-09-09) &
+Recorded & Use \textsc{Curate library} with Dry-run first for a safe full tidy; confirm whether this still holds after Phase 1.\\
+Stats bar stays at 0 during a spiral run (README, 2026-09-09) & Recorded & Watch the log pane or \code{sync_log.txt}.\\
+Genres can ``bleed'' toward the library's dominant style when no source is confident (README, 2026-09-09) & Recorded & Spot-check
+genres after a big audit.\\
+LocalSend WiFi transport (README, 2026-08-22) & Broken: needs mutual TLS & Client certificates and the pairing flow; until then
+ADB.\\
+Spotify Web API returns 403 for this app (README, 2026-10-04) & External & Link sync uses the embed fallback; resumes automatically
+if lifted.\\
+Main pipeline can accept a same-titled wrong recording & Open (\code{task_plan.md}, Task 44) & Extend link sync's duration guard to
+the main pipeline.\\
+``MP3 320'' download format drops the embedded cover (\code{ffmpeg -vn}) & Found, not fixed & Map the picture stream, or rely on
+the cover-fill stage.\\
+18 FLACs with unreadable headers & Listed by the scan & Check them with \code{duration_verify}, or re-download.\\
+About 650 old failing tests & Unchanged & Delete tests for deleted features; convert script-style tests.\\
+14 \code{src/} modules not reachable from the app & Listed in \code{phase1_audit.md} & Check whether anyone runs them by hand before
+removing.\\
+Hi-res downloads & Parked by the free-only rule & If the rule changes: a Qobuz/Tidal account through the existing streamrip path.\\
+\bottomrule
+\end{longtable}
+\end{center}

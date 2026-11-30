@@ -1,0 +1,400 @@
+%% ------------------------------------------------------------------ code: safety
+\section{The code}\label{sec:code-safety}
+The guarded paths above are five pieces of code. Each is shown with its pseudocode, its place among the other files, the
+decisions behind it, and the real source.
+
+\subsection{Deleting a file: \texttt{device\_delete.py}}\label{sec:code-delete}
+\codepart{What it is} The only approved way to delete a file on the Walkman over ADB (Section~\ref{sec:delete}). Short
+enough to read whole.
+
+\codepart{Pseudocode}
+\begin{lstlisting}[style=pseudo]
+delete(path, reason, hard=False, allow_protected=False):
+    if path is not "<storage root>/<something>", or ends in "/", or has a ".." part:
+        journal "refused"; return False
+    storage = Internal if the root is /storage/emulated/0 or /sdcard, else SD card
+    if the file is already in Music/.deleted/ and this is not a hard delete: refuse
+    if not allow_protected and the file is favorited, playlisted or just written: refuse
+    action = hard ? "rm -f path"
+                  : "mkdir -p <root>/Music/.deleted/<sub-folders>" and "mv -f path there"
+    send ONE shell command:
+        if path is a directory: print IS_DIR
+        elif path doesn't exist: print ABSENT
+        else: action, and print DEL_OK if it worked
+    (an ADB error becomes an empty output, never an exception)
+    result = first of DEL_OK / ABSENT / IS_DIR found in the output, else "failed"
+    journal the attempt
+    return result is DEL_OK or ABSENT
+\end{lstlisting}
+
+\codepart{Main functions}
+\begin{functable}
+\code{delete} & The guarded delete & 12 modules: dedup, normalize, deluxe merge, fav upgrade, mislabel, rebalance, SD migrate, scrub, promote, \code{adb_transfer}, \code{device_transport}, \code{mtp_transfer_com}\\
+\code{_protected} & Is this file in a protection set? & \code{delete}\\
+\code{_journal} & Appends one JSON line per attempt & \code{delete}\\
+\end{functable}
+
+\codepart{How it runs with other files}
+\begin{lstlisting}[style=pseudo]
+caller --> device_delete.delete --> walkman_dedup (protection sets, plan file)
+                                --> adb_transfer._shell_quote, _adb_cmd --> Walkman
+                                --> state/device_delete_journal.jsonl
+\end{lstlisting}
+
+\codepart{Decisions and why}
+\begin{itemize}
+\item \emph{One function for about twenty former delete paths.} The recurring bug was a guard missing on one path; with one
+path, coverage can be checked by searching for callers.
+\item \emph{Soft by default.} The device's \code{stat} has reported real tracks as 0 bytes, so a ``stub'' can be a real song.
+\item \emph{Check and act in the same shell command,} so nothing can change between the check and the delete.
+\item \emph{Never raise.} Callers loop over hundreds of files; a dropped USB link returns \code{False} for that file instead
+of ending the run.
+\item \emph{\code{ABSENT} counts as success:} the goal is ``the file is no longer there''.
+\end{itemize}
+
+\codepart{The real code, line by line}
+\begin{lstlisting}[language=Python,style=walk,caption={\texttt{device\_delete.py} (imports and docstring removed)}]
+_ROOT = re.compile(r"^(/storage/emulated/0|/sdcard|/storage/[^/]+)/(.+)$")
+JOURNAL = config.STATE_DIR / "device_delete_journal.jsonl"
+
+
+def _protected(storage: str, rel: str) -> bool:
+    import walkman_dedup as wd
+    key = f"{storage}/{rel}"
+    with wd._PROTECTED_LOCK:
+        if key in wd._PROTECTED_PATHS:
+            return True
+    return key in wd._load_favplaylist_protected_paths()
+
+
+def _journal(**row) -> None:
+    try:
+        with JOURNAL.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), **row},
+                                ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def delete(path: str, *, reason: str, hard: bool = False, allow_protected: bool = False) -> bool:
+    music = getattr(config, "MUSIC_ROOT", "Music")
+    trash = getattr(config, "DEDUP_SOFT_DELETE_FOLDER", ".deleted")
+    m = _ROOT.match(path or "")
+    refused = None
+    if not m or path.endswith("/") or ".." in path.split("/"):
+        refused = "not a file path under a storage root"
+    else:
+        root, rel = m.groups()
+        storage = "Internal shared storage" if root in ("/storage/emulated/0", "/sdcard") else "SD card"
+        in_trash = rel.startswith(f"{music}/{trash}/")
+        if in_trash and not hard:
+            refused = "already in .deleted/ (pass hard=True)"
+        elif not allow_protected and _protected(storage, rel):
+            refused = "favorited, playlisted or just written"
+    if refused:
+        _journal(path=path, mode="hard" if hard else "soft", reason=reason, result="refused", why=refused)
+        return False
+
+    q = adb._shell_quote
+    if hard:
+        action = f"rm -f {q(path)}"
+    else:
+        sub = rel[len(music) + 1:] if rel.startswith(music + "/") else rel
+        dest = f"{root}/{music}/{trash}/{sub}"
+        action = f"mkdir -p {q(dest.rsplit('/', 1)[0])} && mv -f {q(path)} {q(dest)}"
+    cmd = (f"if [ -d {q(path)} ]; then echo IS_DIR; elif [ ! -e {q(path)} ]; then echo ABSENT; "
+           f"else {action} && echo DEL_OK; fi")
+    try:
+        out, err = adb._adb_cmd(["shell", "sh", "-c", cmd], check=False) or "", ""
+    except Exception as e:   # a dropped ADB link must not kill a long run mid-move
+        out, err = "", f"{type(e).__name__}: {e}"
+    result = next((w for w in ("DEL_OK", "ABSENT", "IS_DIR") if w in out), "failed")
+    _journal(path=path, mode="hard" if hard else "soft", reason=reason, result=result,
+             **({"error": err} if err else {}))
+    return result in ("DEL_OK", "ABSENT")
+\end{lstlisting}
+\step1 \emph{Line 1.} Group 1 is the storage root, group 2 the path inside it. \code{[^/]+} matches one folder name, so
+\code{/storage/4A21-0000} is a root and \code{/storage} alone is not.
+\step2 \emph{Lines 5--11.} Two protection sets: files written in this session (\code{_PROTECTED_PATHS}, behind a lock because
+transfers run on several threads), and every favorited or playlisted file from the plan file. Both use keys like
+\code{SD card/Music/A/x.flac}.
+\step3 \emph{Lines 14--20.} One JSON line per attempt. A full disk must not block a delete, so write errors are ignored.
+\step4 \emph{Lines 26--37.} Refusals, cheapest first. \code{".." in path.split("/")} rejects \code{..} as a whole path part;
+a substring test would also reject a file called \code{Best..Of.flac}.
+\step5 \emph{Lines 42--47.} Soft delete keeps the sub-path: \code{Music/A/B/x.flac} goes to
+\code{Music/.deleted/A/B/x.flac}. \code{rsplit('/', 1)[0]} is the destination folder.
+\step6 \emph{Line 51.} The right-hand side is the tuple \code{(output or "", "")}, so \code{out} gets the output and \code{err}
+is empty.
+\step7 \emph{Line 54.} \code{next(generator, "failed")} returns the first marker found in the output, or \code{"failed"}.
+
+\begin{example}[a hard delete from the dedup tool]
+\code{walkman_dedup._hard_delete} calls \code{delete("/storage/4A21-0000/Music/A/x (1).mp3", reason="dedup", hard=True)}.
+The regex gives \code{root="/storage/4A21-0000"} and \code{rel="Music/A/x (1).mp3"}, so \code{storage="SD card"}. It isn't
+in \code{.deleted/} and isn't protected, so the device runs \code{rm -f '/storage/4A21-0000/Music/A/x (1).mp3'} inside the
+check-first command, prints \code{DEL_OK}, the journal gets a line, and the function returns \code{True}.
+\end{example}
+
+\subsection{Verifying a copy: \texttt{mk37\_wiring}}\label{sec:code-verify}
+\codepart{What it is} The check run after every copy (Section~\ref{sec:verify}), and the wrapper that runs a copy and then
+the check.
+
+\codepart{Pseudocode}
+\begin{lstlisting}[style=pseudo]
+verify_on_device(local_file, relative_path, storage):
+    path = <root of the storage the copy went to>/<relative path>
+    ask the device, in one command: size of path, then its SHA-256 (or NOSHA)
+    no size printed                    -> ABSENT
+    size differs, or local file empty  -> MISMATCH
+    no 64-character hash               -> SIZE      (verified by size only)
+    hash the local file in 1 MiB chunks
+    hashes equal ? SHA256 : MISMATCH
+    any exception                      -> ERROR
+
+transfer_via_legacy_with_quorum(copy_function, args..., source path, device path):
+    run copy_function(args...); an exception or an explicit False means failure -> UNTRUSTED
+    tier = verification off ? BYPASS : paths missing ? NO_QUORUM_INPUT : verify_on_device(...)
+    completed = tier in {SHA256, SIZE, BYPASS, NO_QUORUM_INPUT}
+\end{lstlisting}
+
+\codepart{Main functions}
+\begin{functable}
+\code{_verify_on_device} & Size + SHA-256 check on the device & the wrapper below, \code{tag_edit.edit_on_device}\\
+\code{transfer_via_legacy_with_quorum} & Runs a copy, then the check; returns a result dict & \code{downloader}, \code{walkman_sync}, \code{walkman_dedup}\\
+\end{functable}
+
+\codepart{How it runs with other files}
+\begin{lstlisting}[style=pseudo]
+downloader / walkman_sync / walkman_dedup
+   --> mk37_wiring.transfer_via_legacy_with_quorum(mtp_transfer.copy_file_to_device, ...)
+          --> the copy (router -> ADB or COM)
+          --> _verify_on_device --> adb_transfer._get_storage_path, _shell_quote, _adb_cmd
+\end{lstlisting}
+
+\codepart{Decisions and why}
+\begin{itemize}
+\item \emph{A hash, not a vote.} The previous ``trust quorum'' let several checkers vote; weighed wrong, it failed every
+transfer. A matching SHA-256 is direct evidence.
+\item \emph{Verify on the storage actually written.} Checking a fixed SD-card path gave false failures for internal storage,
+and could pass a failed copy if an old file sat on the SD card.
+\item \emph{One device round trip}, so verifying eleven thousand files costs one command each.
+\item \emph{The wrapper keeps its old name and result shape} so its callers needed no change.
+\end{itemize}
+
+\codepart{The real code, line by line}
+\begin{lstlisting}[language=Python,style=walk,caption={\texttt{mk37\_wiring.\_verify\_on\_device} (docstring removed)}]
+def _verify_on_device(source_local_path, device_relpath, *, storage_name=None,
+                      device_root=None, expected_hash=None, expected_size=None) -> str:
+    import hashlib
+    import adb_transfer as _adb
+    try:
+        rel = device_relpath[len("SD card/"):] if device_relpath.startswith("SD card/") else device_relpath
+        root = device_root or _adb._get_storage_path(storage_name or "SD card")
+        path = _adb._shell_quote(f"{root}/{rel}")
+        out = _adb._adb_cmd(["shell", "sh", "-c",
+                             f"stat -c %s {path} && (sha256sum -b {path} 2>/dev/null || echo NOSHA)"],
+                            check=False) or ""
+        lines = out.split()
+        if not lines or not lines[0].isdigit():
+            return "ABSENT"
+        src_size = expected_size or Path(source_local_path).stat().st_size
+        if int(lines[0]) != src_size or src_size == 0:
+            return "MISMATCH"
+        dev_hash = lines[1] if len(lines) > 1 and len(lines[1]) == 64 else None
+        if not dev_hash:
+            return "SIZE"
+        if not expected_hash:
+            h = hashlib.sha256()
+            with open(source_local_path, "rb") as fh:
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    h.update(chunk)
+            expected_hash = h.hexdigest()
+        return "SHA256" if dev_hash == expected_hash else "MISMATCH"
+    except Exception as e:
+        log.warning(f"  [MK37/S2] verify raised: {type(e).__name__}: {e}")
+        return "ERROR"
+\end{lstlisting}
+\step1 \emph{Lines 6--8.} Strip an \code{SD card/} prefix and resolve the root from the storage name.
+\step2 \emph{Lines 9--11.} \code{2>/dev/null} hides \code{sha256sum}'s error on devices without it; \code{|| echo NOSHA}
+then prints a marker instead.
+\step3 \emph{Line 12.} The output ``size, newline, hash, two spaces, path'' splits into \code{[size, hash, path]}.
+\step4 \emph{Line 16.} A zero-byte source counts as a mismatch: a zero-byte ``success'' is the classic MTP lie.
+\step5 \emph{Lines 21--26.} \code{iter(callable, b"")} keeps calling \code{fh.read} until it returns empty bytes, so a 300\,MB
+FLAC is hashed without loading it into memory.
+
+\begin{lstlisting}[language=Python,style=walk,caption={\texttt{transfer\_via\_legacy\_with\_quorum} (core)}]
+    try:
+        with _push_context("transfer_pass", device_relpath or "*"):
+            transfer_succeeded = legacy_transfer_fn(*legacy_args, **legacy_kwargs) is not False
+    except Exception as e:
+        transfer_error = f"{type(e).__name__}: {e}"
+        transfer_succeeded = False
+    if not transfer_succeeded:
+        return {"accepted": False, "completed": False, "transport_used": transport_name,
+                "reason": transfer_error or "transport_failed", "effective_tier": "UNTRUSTED"}
+    if not is_transfer_quorum_enabled():
+        effective_tier = "BYPASS"
+    elif not (source_local_path and device_relpath):
+        effective_tier = "NO_QUORUM_INPUT"
+    else:
+        effective_tier = _verify_on_device(
+            str(source_local_path), device_relpath,
+            storage_name=legacy_kwargs.get("storage_name"), device_root=device_root,
+            expected_hash=expected_hash, expected_size=expected_size)
+    completed = effective_tier in ("SHA256", "SIZE", "BYPASS", "NO_QUORUM_INPUT")
+\end{lstlisting}
+\inwords Line 3: \code{is not False} treats a copy function that returns \code{None} as success, matching how the older
+transports were written. Line 17 takes the storage from the copy's own keyword arguments, so the check follows the copy
+with no extra parameter for callers to forget. \code{BYPASS} and \code{NO_QUORUM_INPUT} count as completed so that a switched-off
+check or a missing path doesn't turn into a failed sync; \code{tests/test_transfer_verify.py} checks that real callers pass
+both paths.
+
+\subsection{Doing a step once: \texttt{idempotent\_destructive\_op}}\label{sec:code-idem}
+\codepart{What it is} A wrapper that skips a destructive step if the same step on the same path was already done
+(Section~\ref{sec:idem}).
+
+\codepart{Pseudocode}
+\begin{lstlisting}[style=pseudo]
+idempotent_destructive_op(path, action, fn):
+    open the log state/.mk37_idempotency.jsonl (once per process)
+    id = make_id(action type, path, actor)
+    if id is in the log: return "duplicate, skipped"
+    run fn(); if it raises: return "not executed" (nothing logged, so a retry will run it)
+    add id to the log; return "executed"
+at start-up (reconcile_crash_state): drop log records older than 7 days
+\end{lstlisting}
+
+\codepart{How it runs with other files} \code{cli_runner} (deep-clean delete batches) and \code{walkman_dedup} pass their
+delete as \code{fn}; the log itself is managed by \code{mk15_idempotency}.
+
+\codepart{Decisions and why}
+\begin{itemize}
+\item \emph{The work is passed as a function} so the wrapper decides whether it runs at all.
+\item \emph{Logged after success, not before,} so a crash mid-step leaves no record and the step is retried.
+\item \emph{A 7-day purge.} IDs come from paths; without the purge, a path deleted once could never be deleted again, and
+the skip was reported as success.
+\end{itemize}
+
+\begin{lstlisting}[language=Python,style=walk,caption={\texttt{mk37\_wiring.idempotent\_destructive\_op} (shortened)}]
+    try:
+        guard = get_guard()
+    except RuntimeError:
+        initialize_global_guard(audit_log_path=Path(__file__).resolve().parent.parent
+                                / "state" / ".mk37_idempotency.jsonl")
+        guard = get_guard()
+    op_type = ...   # "delete" -> FILE_DELETE, "move" -> FILE_MOVE, ...
+    op_uuid = guard.create_operation_uuid(operation_type=op_type, target_path=path, actor=actor)
+    if guard.already_executed(op_uuid):
+        return {"executed": False, "op_uuid": op_uuid.uuid_str, "duplicate": True}
+    try:
+        fn()
+    except Exception as e:
+        return {"executed": False, "op_uuid": op_uuid.uuid_str, "duplicate": False, "error": str(e)}
+    guard.mark_executed(op_uuid)
+    return {"executed": True, "op_uuid": op_uuid.uuid_str, "duplicate": False}
+\end{lstlisting}
+\inwords Lines 1--6 create the guard on first use. Line 4 is where the log used to go to the launch folder; it now lives in
+\code{state/}. Line 15 is the ``after success'' rule.
+
+\subsection{Replacing a file: \texttt{copy\_file\_to\_device(overwrite=True)}}\label{sec:code-overwrite}
+\codepart{What it is} The overwrite branch of \code{adb_transfer.copy_file_to_device} (Section~\ref{sec:overwrite}).
+
+\codepart{Pseudocode}
+\begin{lstlisting}[style=pseudo]
+if overwrite and the file exists on the device:
+    target = "<name>.__ovwtmp" next to it      (remove any stale one first)
+push to target and check its size
+if the push failed: remove the sidecar; the original is untouched; raise
+if a sidecar was used: remove the original, rename the sidecar into its place (retry the rename once)
+\end{lstlisting}
+
+\codepart{Decisions and why} The original is removed only after the replacement is verified. The old order (delete, then
+push) lost a favorited FLAC when a push failed on 2026-09-07. A rename on the same storage is a metadata change, so the
+moment with no file is very short.
+
+\begin{lstlisting}[language=Python,style=walk,caption={\texttt{adb\_transfer.copy\_file\_to\_device} (overwrite path)}]
+    swap_from = None
+    push_target = remote_path
+    if overwrite:
+        if _exists(remote_path):
+            push_target = remote_path + ".__ovwtmp"
+            _rm_f(push_target)          # clear any stale sidecar from a prior fail
+            swap_from = push_target
+    safe_name = re.sub(r'[^\w\-.]', '_', filename)
+    # ... copy src to safe_name locally if the name had odd characters ...
+    try:
+        _attempt_push_with_recovery(push_src, push_target, filename, device_folder, src,
+                                    device_index=device_index)
+    except Exception:
+        if swap_from:
+            _rm_f(swap_from)   # ditch the failed partial -- original is intact
+        raise
+    finally:
+        if own_tmp and push_src.exists():
+            push_src.unlink()
+    if swap_from:
+        _rm_f(remote_path)
+        if not _mv(swap_from, remote_path):
+            _mv(swap_from, remote_path)   # one retry; mv is same-fs metadata op
+\end{lstlisting}
+\inwords Line 8 gives \code{adb push} a plain-ASCII \emph{local} name (odd local names have broken pushes before); the device
+name is unchanged. Lines 11--12 push and verify the size. Lines 13--16 are the failure path: only the sidecar is removed.
+Lines 20--23 swap only after success.
+
+\subsection{Writing tags: \texttt{mk39\_tag\_write\_gate}}\label{sec:code-gate}
+\codepart{What it is} A patch on mutagen's base \code{save} method, so every tag save in the process is checked
+(Section~\ref{sec:gate}).
+
+\codepart{Pseudocode}
+\begin{lstlisting}[style=pseudo]
+install (once):  replace mutagen.FileType.save with gated_save; same for id3_helpers.write_zx500_tags
+gated_save(file):
+    fields = semantic fields present in the file's tags (genre, year, artist ...)
+    for each such field: gated_save_check(file, field)      (raises if not allowed)
+    if none: gated_save_check(file, None)
+    call the original save
+gated_save_check(target, field):
+    if no mediation context is active:
+        if target is under the temp folder, the download folder or a .walkman_tmp folder: allow
+        if field is semantic: refuse (always)
+        otherwise: refuse in hardened mode, else allow with a log line
+    else: allow if the context's capability covers the field
+\end{lstlisting}
+
+\codepart{How it runs with other files} Importing \code{mk37_wiring} runs its start-up self-audit
+(\code{audit_dependency_graph}), which installs the gate and runs the crash reconciliation. So any process that imports the hub
+has it: the GUI, the pipeline and most tools. Standalone scripts that never import \code{mk37_wiring} are not gated.
+\code{tag_edit} edits copies in the temp folder, which the gate allows (Section~\ref{sec:code-tagedit}).
+
+\codepart{Decisions and why}
+\begin{itemize}
+\item \emph{Patch the base class.} Every format (MP3, FLAC, M4A, \ldots) inherits \code{FileType.save}, so one patch
+covers all of them.
+\item \emph{Inspect what is actually being written,} not just what the caller says: a save with no named field could
+otherwise hide a genre change.
+\item \emph{Local preparation is allowed.} Files being built on the PC aren't device data; the device copy only changes by
+a verified push.
+\end{itemize}
+
+\begin{lstlisting}[language=Python,style=walk,caption={\texttt{install\_tag\_write\_gate} (the mutagen patch)}]
+            import mutagen
+            FileType = getattr(mutagen, "FileType", None)
+            if FileType is not None and hasattr(FileType, "save"):
+                _INSTALL_STATE["original_save"] = FileType.save
+                _orig = FileType.save
+
+                def _gated_save(self, *args, **kwargs):
+                    target = getattr(self, "filename", None)
+                    detected = _detect_semantic_fields_in_mutagen_object(self)
+                    if detected:
+                        for fld in detected:
+                            gated_save_check(target=target, field=fld)
+                    else:
+                        gated_save_check(target=target, field=None)
+                    return _orig(self, *args, **kwargs)
+
+                _gated_save._mk39_gate_installed = True
+                FileType.save = _gated_save
+\end{lstlisting}
+\inwords Line 5 keeps the original method; line 18 replaces it on the class, which changes it for every existing and future
+file object. Line 15 calls the original only after the checks pass, so a refused write raises before any byte is written.
+Line 17 marks the function so a self-check can detect if something else replaced it.

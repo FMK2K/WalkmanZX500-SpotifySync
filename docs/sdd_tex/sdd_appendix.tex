@@ -1,0 +1,244 @@
+\chapter{Glossary}\label{app:glossary}
+\begin{center}
+\small
+\begin{longtable}{@{}P{4cm}P{12cm}@{}}
+\toprule
+Term & Meaning\\
+\midrule
+\endhead
+ADB & Android Debug Bridge: runs commands on, and copies files to and from, an Android device over USB.\\
+MTP & Media Transfer Protocol: Windows' Explorer-style device access. Slow and unreliable here; fallback only.\\
+MediaStore & Android's index of media files (\code{content://media/...}), with \code{_data} (path), \code{_size},
+\code{date_modified} and basic tags.\\
+Sony player & \code{com.sony.walkman.highresmediaplayer}, with its own private database and tag reader.\\
+Snapshot & \code{state/walkman_snapshot.json}: the MediaStore listing, refreshed by \code{walkman_tree_gen.py}.\\
+media\_info & SQLite table of header facts per device file (Section~\ref{sec:mediainfo}).\\
+Soft delete & Move into \code{Music/.deleted/<same path>} instead of removing.\\
+Safe overwrite & Push to a sidecar, verify, then swap (Section~\ref{sec:overwrite}).\\
+Protected file & Favorited, playlisted, or just written this session; deletes refuse it by default.\\
+Plan file & \code{state/favorites_playlists_plan.json}, the source of truth for playlists and favorites.\\
+Spiral / legacy & The two pipelines (Chapter~\ref{ch:arch}).\\
+Dry run & A run that reports what it would do and changes nothing. The default for every tool.\\
+Hi-Res & Lossless and over 16-bit or over 48 kHz.\\
+ID3 v2.3 / v2.4 & MP3 tag versions; the Walkman reads only v2.3.\\
+STREAMINFO & The 34-byte FLAC block with sample rate, channels and bit depth.\\
+Splintering & One artist or album split into several library entries by inconsistent tags or folders.\\
+Normalisation & Reducing names (NFKD, ASCII, lower case, no leading article, single spaces) or genres to a canonical form.\\
+Mediation & A context in which the tag gate permits semantic tag writes; a human choosing a value counts.\\
+SpotiFLAC & The library that resolves a Spotify track to a downloadable lossless source.\\
+ponytail / planning-with-files & The two working methods in \code{CLAUDE.md}: write the least code that works; keep plans and
+findings on disk.\\
+\bottomrule
+\end{longtable}
+\end{center}
+
+\chapter{Configuration Reference}\label{app:config}
+\source{README \S13. Settings live in \code{config.py}; defaults as recorded in the README.}
+
+\begin{center}
+\small
+\begin{longtable}{@{}P{5.4cm}P{2.8cm}P{7.8cm}@{}}
+\toprule
+Setting & Default & Effect\\
+\midrule
+\endhead
+\code{SPIRAL_ENABLED} & \code{True} & Main buttons run the spiral pipeline (Chapter~\ref{ch:arch}).\\
+\code{WRITE_STORAGE} & \code{"Internal shared storage"} & Where new files go first.\\
+\code{STORAGE_BUFFER} & 5 GB & Free space kept on each storage; below it, files route to the SD card.\\
+\code{DOWNLOAD_MISSING} & \code{True} & \code{False} skips the download stage.\\
+\code{DOWNLOAD_STRATEGY} & \code{"auto"} & \code{"track"}, \code{"album"}, or the 3-missing-tracks rule.\\
+\code{REBUILD_PC_MIN_FREE_GB} & 10 & Downloads stop before the PC's disk falls below this.\\
+\code{FEATURE_ARTISTS_IN_TITLE} & \code{True} & Featured artists go in the title, not \code{ARTIST}.\\
+\code{GENRE_WORKERS} & 50 & Parallel Last.fm and Deezer lookups.\\
+\code{AUDIT_AFTER_SYNC} & \code{False} & Run a full device audit after every sync.\\
+\code{USE_ADB} & \code{True} & \code{False} forces the Windows COM fallback.\\
+\code{LOCALSEND_ENABLED} & \code{False} & WiFi transport; currently non-functional.\\
+\code{COVER_ART_MAX_PIXELS} / \code{_BYTES} & 500 / 90 KB & Cover re-encode bounds.\\
+\code{WALKMAN_DB_REFRESH_MODE} & \code{"ui_tap"} & Post-sync player database refresh; \code{"pm_clear"} wipes favorites,
+\code{"off"} disables.\\
+\code{DEDUP_MODE} & \code{"report"} & \code{"report"} only logs, \code{"active"} executes, \code{"off"} skips.\\
+\code{DEDUP_SOFT_DELETE_FOLDER} & \code{".deleted"} & Soft-delete folder name.\\
+\code{DEDUP_SMALL_FILE_THRESHOLD_BYTES} & 10240 & Smaller files are treated as corrupt.\\
+\code{STORAGE_ROUTING_VERBOSE} & \code{True} & Log every routing decision.\\
+\code{ENABLE_PREFLIGHT} & \code{True} & Session-start cleanup (stray \code{adb}, open Explorer windows).\\
+\code{SCAN_RETRY_COUNT} & 2 & Retries for media-scan broadcasts.\\
+\code{RESOURCE_MONITOR_ENABLED} & \code{True} & Watch Windows handle counts and throttle new subprocesses before the per-process
+limits.\\
+\bottomrule
+\end{longtable}
+\end{center}
+
+\chapter{Document Lineage}\label{app:lineage}
+\source{README table of contents and Parts I--XIII; \code{docs/}.}
+
+The project's design history is spread over the README's thirteen Parts and the SDD files in \code{docs/}. This table shows
+where each era is described.
+\begin{center}
+\small
+\begin{longtable}{@{}P{6.2cm}P{3.4cm}P{6.2cm}@{}}
+\toprule
+Era & When & Where it is described\\
+\midrule
+\endhead
+Revs 1--14.9.8: from tag writer to automated sync & --- & README \S10\\
+MK26--MK33: the ``adversarial CTO'' hardening era & --- & README Part II\\
+MK34: reconciliation engine (stage $\to$ state) & --- & README Part III\\
+MK35: trust, capability, purity, policy & --- & README Part IV\\
+MK36: distributed-systems closure & --- & README Part V\\
+MK37--MK39: semantic containment & --- & README Part VI; \code{docs/SDD_MK37_MK37_1_MK37_2.md}\\
+MK11/MK12: operational hardening & 2026-07-12 to 07-17 & README Part VII; \code{docs/SDD_MK12.md}\\
+Tasks 8--14: hardware-aware integration & 2026-07-18 & README Part VIII\\
+MK13: library curation & 2026-08-29 to 09-06 & README Part IX; \code{docs/SDD_MK13.md}\\
+Curation hardening, full GUI exposure & 2026-09-06 to 09-08 & README Part X\\
+\code{src/} reorganisation and git & 2026-09-08 & README Part XI\\
+Reader's correction sheet & 2026-09-09 & README Part XII\\
+Link sync & 2026-10-04 & README Part XIII\\
+``Better Than Both'' plan, Phases 0--6 & November 2026 & This document; \code{docs/planning/}\\
+\bottomrule
+\end{longtable}
+\end{center}
+Much of the MK34--MK39 safety machinery described in README Parts III--VI was removed in the November 2026 simplification
+(Section~\ref{ch:safety}); read those Parts as history, not as a description of the current code.
+
+%% ==============================================================
+\chapter{Retired and Archived Work}\label{app:retired}
+\source{Revision 3, Chapter 11 (Walkman Skin); \code{android/}; git history (2026-11-14 onward);
+\code{archive/hires_decompile/walkman_HiRes(95)/} and its \code{zx507-dsp-addon/} notes (2026-08-27 to 08-29).}
+
+\begin{bigidea}
+Two efforts tried to put the project's own layer on top of Sony's player, one to change how it looks and one to change
+how it sounds. Neither is part of the system any more: the look was worse than Sony's, and the sound is out of reach
+without root.
+\end{bigidea}
+
+This appendix keeps a short record of both, so nobody rebuilds them without knowing why they stopped.
+
+\section{The Walkman Skin app (retired)}\label{sec:retiredskin}
+
+\subsection{What it was}
+The Walkman Skin was a small Android app in \code{android/walkman_skin/}, package \code{com.feisalk.walkmanskin}. It showed the
+song playing in Sony's player as a translucent cassette tinted with the album's colours, and its reels turned as the song
+played. It was built in milestones M1 to M5 between 2026-11-14 and the end of November 2026:
+\begin{center}
+\small
+\begin{tabularx}{\textwidth}{@{}P{2.4cm}L@{}}
+\toprule
+Milestone & What it added\\
+\midrule
+M1 & A probe that read the Sony player's media session through notification access (\code{SonyListener}).\\
+M2 & The album-tinted translucent cassette.\\
+M3 & Its own playback clock, because the Sony session reports position 0 at all times.\\
+M4 & \code{index.json}, pushed by \code{walkman_skin_index.py}, so the app could show Hi-Res, favorite and playlist badges.\\
+M5 & Polish: colour crossfades, a sheen, seeded glitter and a tilt-driven gloss.\\
+\bottomrule
+\end{tabularx}
+\end{center}
+The app was built without Gradle: \code{build.py} ran \code{aapt2}, \code{javac}, \code{d8}, \code{zipalign} and \code{apksigner}
+directly. A sibling attempt, \code{android/hifi_silver_overlay/}, built a runtime resource overlay that re-tinted Sony's own
+player. Android 9 refuses an overlay that isn't platform-signed, so it never installed on the unrooted device.
+
+\subsection{Why it was retired}
+\begin{enumerate}[leftmargin=*]
+\item \emph{It went unused.} In practice the owner listens in Sony's player and never opened the skin.
+\item \emph{It was worse than the default player.} It only mirrored Sony's player and couldn't replace its controls. Its tape
+position was a guess: the Sony session reports position 0, so the app kept its own clock and lost track after any seek.
+And it added a second app to switch to.
+\item \emph{It cost upkeep elsewhere.} The PC side had to push \code{index.json}, and \code{library_index.cassette_identity}
+re-implemented Java's \code{String.hashCode} and \code{java.util.Random} in Python, only so the Inspector could show the
+same cassette shade.
+\end{enumerate}
+
+\begin{careful}[What still references it]
+This revision removes the skin from the design. As of 2026-11-29 the code still has these traces, and they can be deleted
+together:
+\begin{itemize}[leftmargin=*]
+\item \code{android/walkman_skin/} and \code{android/hifi_silver_overlay/}.
+\item \code{src/walkman_skin_index.py} and its entry in \code{cli_runner.py}'s list of runnable tools.
+\item The ``Send Hi-Res / favorites info to Walkman Skin'' button and the Inspector's ``Cassette'' row in \code{main.py}.
+\item \code{library_index.cassette_identity} and its test in \code{tests/test_library_quality.py}.
+\end{itemize}
+On the device: \code{adb uninstall com.feisalk.walkmanskin}. This also removes the app's \code{index.json}.
+\end{careful}
+
+\subsection{What was worth keeping}
+Two findings from the skin outlive it. First, the Sony player's media session always reports position 0, so any future
+tool that needs playback position must find another source. Second, a small Android app can be built without Gradle,
+by calling the SDK tools directly; the DSP proof of concept in the next section was built the same way.
+
+\section{The ZX507 DSP add-on investigation (archived)}\label{sec:dspaddon}
+
+\subsection{The goal}
+Add live reverb and a slow saturation or distortion effect to Sony's own Hi-Res player while a song plays, without rendering
+new files and without replacing the player. The notes, decompiled Java, native libraries and a proof of concept are kept
+in \code{archive/hires_decompile/walkman_HiRes(95)/}.
+
+\begin{center}
+\small
+\begin{tabularx}{\textwidth}{@{}P{5.2cm}L@{}}
+\toprule
+Item in the archive & What it is\\
+\midrule
+\code{HighResMediaPlayerApp.apk}, \code{MusicFX.apk} & APKs pulled from the device. The local \code{IzmAudioManager.apk} copy is truncated;
+an intact one (3,347,194 bytes) was pulled again for analysis.\\
+\code{sony_walkman_suite_java/}, \code{readme_SDD.pdf} & The player, sound guide and setup wizard decompiled to Java, with an SDD of that
+code.\\
+\code{ZX507_DSP_ADDON_PROMPT_v2.md}, \code{_v3.md} & The engineering brief, revised with evidence from the APKs.\\
+\code{zx507-dsp-addon/} & Working notes (\code{findings.md}, \code{progress.md}), \code{docs/EVIDENCE.md}, the hypotheses, device
+dumps, \code{native-libs/}, and the POC \code{poc1-reverb-attach/}.\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{What was found}
+\begin{itemize}[leftmargin=*]
+\item The device (NW-ZX500 series, Android 9, SDK 28) is unrooted and \code{/vendor} is read-only. \code{audio_effects.xml}
+registers only stock AOSP effects, so there is no saturation effect to attach.
+\item Sony's sound settings live in \code{IzmAudioManager}, a system-uid service. Its 73-method \code{IIzmAudioManager} interface
+covers Eq10, EqTone, ClearPhase, DC Phase Linearizer, Dynamic Normalizer, DSEE Ai, Vinyl Processor, ClearAudio+, noise
+cancelling and MQA. Direct Sound is called \code{SourceDirect} internally. The service has no JNI bridge; it talks to the
+HIDL service \code{izm.android.properties@1.0}.
+\item \code{libwmmediaplayer_walkman.so} is the DSD, DSEE and effect engine. \code{libspmedia_walkman(_ex).so} convert text and
+tags, and \code{libspusb_walkman.so} is a libusb transfer library.
+\item On the internal DAC, playback stays on an AudioFlinger \code{OFFLOAD} thread with Direct Sound on or off. The USB-DAC case
+was never tested.
+\end{itemize}
+
+\subsection{What was tried}
+\begin{center}
+\small
+\begin{tabularx}{\textwidth}{@{}P{5.9cm}P{2.1cm}L@{}}
+\toprule
+Approach & Result & Why\\
+\midrule
+Attach \code{PresetReverb} to the player's session via \code{OPEN_AUDIO_EFFECT_CONTROL_SESSION} (H1, POC 1) & Disproven &
+The player never sends the broadcast: not on play, pause, relaunch, or 12 minutes of changing Sony's own EQ.\\
+Find the session with \code{getActivePlaybackConfigurations} (H9) & Disproven & Returns 0 configurations; the
+\code{MODIFY_AUDIO_ROUTING} permission it needs can't be granted, even by \code{pm grant}.\\
+Sony effects as a registered OMX codec (H6) & Disproven & \code{media_codecs*.xml} lists no Sony component.\\
+System properties as the control channel & Ruled out & \code{getprop} is identical before and after an EQ change.\\
+Root via the \code{97lily/2019_android_walkman} procedure & Paused & The prebuilt \code{boot-zx500.img} can't be found, and building it
+is a much bigger job. A full backup is at \texttt{C:\textbackslash wmbackup\textbackslash full\textbackslash}.\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{Conclusion and status}
+The working hypothesis, H10, is that Sony's DSP runs on a private native path outside Android's \code{AudioEffect} and
+AudioFlinger frameworks. That fits every result above. Without root nothing can see it or add to it, and saturation is
+impossible with the stock effects. The investigation is paused. The device is unchanged: unrooted, bootloader locked, no
+data wiped.
+
+\begin{example}[reopening the investigation]
+Two cheap next steps remain. One is the USB-DAC Direct Sound test (H3, Test C): the same \code{dumpsys media.audio_flinger}
+before-and-after method, with a DAC attached. The other is to pick the root route back up if a \code{boot-zx500.img} turns
+up. With root, H7 suggests trying Sony's own Vinyl Processor before writing any new DSP.
+\end{example}
+
+\begin{summarycard}
+\begin{itemize}[leftmargin=*]
+\item Walkman Skin: a cassette now-playing app, retired because it went unused and was worse than Sony's player.
+\item Its traces in \code{android/}, \code{src/} and \code{tests/} can be deleted together.
+\item DSP add-on: every no-root route failed; Sony's DSP is a private native path (H10); root attempt paused.
+\item Both efforts left Sony's player and the device unchanged.
+\end{itemize}
+\end{summarycard}

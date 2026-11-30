@@ -1,0 +1,113 @@
+%% ------------------------------------------------------------------ code: sync
+\section{The code}\label{sec:code-sync}
+
+\subsection{Downloading: \texttt{downloader.\_download\_with\_waterfall}}\label{sec:code-download}
+\codepart{What it is} The function that gets one track from the first free source that has the right song in an acceptable
+format (Section~\ref{sec:download} lists the sources).
+
+\codepart{Pseudocode}
+\begin{lstlisting}[style=pseudo]
+download_with_waterfall(track):
+    order = providers in the configured order, minus any the circuit breaker disabled
+    put first: the provider that worked for this song last time
+    if a specific format was requested and Qobuz has a login: put Qobuz first
+    best_below_target = none
+    for provider in order:
+        timeout = base timeout for the provider, scaled by the song's length (at least 10 s)
+        download into a fresh temporary folder
+        if it produced audio:
+            if it is the wrong song (title, artist, length don't fit): log it; next provider
+            if its format meets the request:
+                encode down if asked (FLAC -> MP3 320 or AAC); fill missing tags
+                record a success for the provider; return the file
+            else: remember it if it is the best so far; next provider
+        else: record a failure for the provider
+        delete the temporary folder
+    if nothing met the request: keep the best one found (or skip, per the on-miss setting)
+\end{lstlisting}
+
+\codepart{Main functions}
+\begin{functable}
+\code{_download_with_waterfall} & The loop above, for one track & \code{_download_full_album}, \code{_download_and_transfer_album}\\
+\code{_try_<provider>} & One function per source (\code{_try_tidaldl}, \code{_try_streamrip}, \ldots) & the loop\\
+\code{_timeout_for} & Per-provider timeout scaled by duration & the loop\\
+\code{_wrong_track_reason} & Rejects covers, remixes and wrong lengths & the loop\\
+\code{_provider_record_success} / \code{_failure}, \code{_provider_is_disabled} & The circuit breaker & the loop, order building\\
+\code{format_target.probe} / \code{meets} / \code{convert} & Reads the real format; decides; encodes down & the loop\\
+\end{functable}
+
+\codepart{How it runs with other files} The downloader is called by the pipeline's download stage and by Link Sync. It uses
+\code{format_target} for format rules, \code{dl_cache} for each song's last good provider, and hands finished files to the
+transfer step, which copies them through \code{transfer_via_legacy_with_quorum} (Section~\ref{sec:code-verify}).
+
+\codepart{Decisions and why}
+\begin{itemize}
+\item \emph{A waterfall, not one source.} Free sources come and go and each has gaps; trying them in order gets most songs.
+\item \emph{A fresh folder per attempt,} so a failed provider's leftovers can't be mistaken for a good result.
+\item \emph{A wrong song is not a provider failure.} The provider worked; the search was poor. Counting it would switch off
+good providers.
+\item \emph{Keep the best below-target result} so a requested format that no source has still yields the best available file
+(or nothing, if the user chose ``skip'').
+\item \emph{A circuit breaker} so a dead or logged-out provider isn't retried for every track.
+\end{itemize}
+
+\codepart{The real code, line by line}
+\begin{lstlisting}[language=Python,style=walk,caption={\texttt{\_download\_with\_waterfall} (the loop, shortened)}]
+    for provider in order:
+        if not spotify_url and provider in ("spotiflac", "spotdl"):
+            continue
+        eff_timeout = _timeout_for(provider, _dur_ms)
+        provider_tmp = pathlib.Path(tempfile.mkdtemp(dir=tmp_dir))
+        if provider == "qobuz":
+            completed = _try_qobuz(...)
+        elif provider == "tidaldl":
+            completed, tidal_id = _try_tidaldl(artist, title, str(provider_tmp), eff_timeout, isrc=_isrc)
+        # ... one branch per provider ...
+        if completed:
+            files = _collect_downloaded_files(provider_tmp)
+            if files:
+                why = _wrong_track_reason(files[0], artist, title, _dur_ms)
+                if not why:
+                    _info = format_target.probe(files[0])
+                    if format_target.meets(_info, _target):
+                        if _target != "best":
+                            files[0] = format_target.convert(files[0], _target, _info)
+                        _fill_missing_meta(track, files[0])
+                        _provider_record_success(provider)
+                        return files, provider
+                    # below the requested format: keep the best so far, try the next source
+                    ...
+                    continue
+                log.warning(f"  [Waterfall] {provider} REJECT wrong track ...: {why}")
+            else:
+                _provider_record_failure(provider)
+        else:
+            _provider_record_failure(provider)
+        shutil.rmtree(provider_tmp, ignore_errors=True)
+\end{lstlisting}
+\step1 \emph{Lines 2--3.} Two providers need a Spotify link; without one they are skipped.
+\step2 \emph{Line 9.} TIDAL's search returns an ID that the next provider (\code{tidaldl_url}) reuses, so one search serves
+two sources.
+\step3 \emph{Line 14.} The wrong-track check compares the file's tags, name and duration with what was asked for.
+\step4 \emph{Lines 16--22.} \code{probe} reads the real stream (not the extension). \code{convert} encodes lossless down only
+when MP3 or AAC was requested.
+\step5 \emph{Lines 26--30.} Only a crash or an empty result counts against the provider.
+
+\begin{lstlisting}[language=Python,style=walk,caption={The circuit breaker}]
+def _provider_record_failure(provider: str) -> None:
+    with _CIRCUIT_LOCK:
+        n = _CIRCUIT_FAIL_COUNTS.get(provider, 0) + 1
+        _CIRCUIT_FAIL_COUNTS[provider] = n
+        if (n >= _CIRCUIT_THRESHOLD
+                and _CIRCUIT_SUCCESSES.get(provider, 0) == 0
+                and provider not in _CIRCUIT_DISABLED):
+            _CIRCUIT_DISABLED.add(provider)
+\end{lstlisting}
+\inwords Fifteen failures in a row (\code{PROVIDER_CIRCUIT_FAIL_THRESHOLD}) with no success this session disable the
+provider until the program restarts. Any success resets the streak, so a provider that works sometimes is never
+switched off. The lock is needed because downloads run on several threads.
+
+\begin{example}[what the breaker saves]
+A provider whose login expired fails every call after its 15-second timeout. Over 2,000 tracks that is
+$2{,}000 \times 15$\,s, about 8 hours. With the breaker it is $15 \times 15$\,s, under 4 minutes.
+\end{example}

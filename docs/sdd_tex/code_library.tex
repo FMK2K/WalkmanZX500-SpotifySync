@@ -1,0 +1,513 @@
+%% ------------------------------------------------------------------ code: library
+\section{The code}\label{sec:code-library}
+The library features are six modules: the scanner, the views, the window's library pages, the tag editor, the playlist
+editor, and two small additions to existing tools.
+
+\subsection{The library scanner: \texttt{walkman\_tag\_scan.py}}\label{sec:code-scan}
+\codepart{What it is} The script that reads the first 512\,KB of each track over ADB and records tags, audio quality and a
+cover thumbnail.
+
+\codepart{Pseudocode}
+\begin{lstlisting}[style=pseudo]
+main(flags):  --limit N, --full, --kb N
+    snapshot = state/walkman_snapshot.json
+    cache    = media_info rows (empty if --full)
+    unchanged(t) = cached AND snapshot has a size AND (size, mtime) match AND a tag entry exists
+    todo = every track that is not unchanged
+         + one track from each album folder with no cached cover and no ".none" marker
+    todo = first N of todo  (if --limit)
+    on 3 threads, for each track in todo: scan_track
+    if more than half of the reads failed: stop WITHOUT saving   (device probably unplugged)
+    save media rows; write the merged tag snapshot; print timing
+scan_track(track):
+    dd the first 512 KB of the file into a temp file (adb exec-out)
+    tags    = mutagen on the head
+    quality = codec, bits, rate, bitrate (FLAC: decoded by hand from STREAMINFO)
+    cover?  = FLAC: look for a PICTURE block header, even if the picture is cut off
+    save a 160 px thumbnail for the album folder if there isn't one
+    delete the temp file
+\end{lstlisting}
+
+\codepart{Main functions}
+\begin{functable}
+\code{main} & Selection, threads, safety check, saving & GUI ``Scan quality'', \code{cli_runner refresh-tag-snapshot}, \code{run-tool}\\
+\code{scan_track} & Reads and parses one file & \code{main} (thread pool)\\
+\code{adb_pull_head} & \code{dd} the first N KB over \code{adb exec-out} & \code{scan_track}, spiral cross-check\\
+\code{parse_tags} & Per-format tag reader (MP3, FLAC, M4A) & \code{scan_track}\\
+\code{audio_info}, \code{_flac_header} & Codec, bit depth, sample rate, bitrate, cover presence & \code{scan_track}\\
+\code{save_thumb}, \code{_art_bytes} & Cover thumbnail per album folder & \code{scan_track}\\
+\code{_key}, \code{_media_row} & Snapshot size/mtime; one \code{media_info} row & \code{main}\\
+\end{functable}
+
+\codepart{How it runs with other files}
+\begin{lstlisting}[style=pseudo]
+walkman_tree_gen --> state/walkman_snapshot.json --+
+sync_state.load_media_info (cache) ---------------+--> walkman_tag_scan --> adb exec-out dd --> Walkman
+                                                          |
+         sync_state.save_media_info <---------------------+--> state/walkman_tag_snapshot.json
+         library_index.thumb_path --> state/thumbs/<folder hash>.jpg
+\end{lstlisting}
+The tag snapshot is also read by \code{cohort_classifier}, \code{audit} and \code{snapshot_cross_check}.
+
+\codepart{Decisions and why}
+\begin{itemize}
+\item \emph{Extend the existing scanner} rather than write a new one: it already pulled heads and parsed tags.
+\item \emph{512\,KB heads.} 64\,KB was only slightly faster and cut covers off (Section~\ref{sec:mediainfo}'s timing table).
+\item \emph{Size and modified time decide what to re-read.} Both change whenever a file does, and the snapshot already has
+them, so the unchanged-library rescan reads nothing.
+\item \emph{Three threads:} enough to keep USB busy, few enough not to swamp it.
+\item \emph{The more-than-half-failed check} stays from an older incident: a run with ADB offline once replaced good data
+with blanks.
+\end{itemize}
+
+\codepart{The real code, line by line}
+\begin{lstlisting}[language=Python,style=walk,caption={\texttt{walkman\_tag\_scan.main} (selection)}]
+    cached = {} if "--full" in argv else sync_state.load_media_info(DB)
+
+    def unchanged(t):
+        c = cached.get(t["_data"])
+        return bool(c) and _key(t)[0] is not None and (c["size"], c["mtime"]) == _key(t) and t["_data"] in old
+
+    changed = [t for t in snapshot if not unchanged(t)]
+    seen = {library_index.thumb_path(t["_data"]) for t in changed}
+    for t in snapshot:
+        th = library_index.thumb_path(t["_data"])
+        if th not in seen and not th.exists() and not th.with_suffix(".none").exists():
+            seen.add(th)
+            changed.append(t)
+    todo = changed[:limit]
+\end{lstlisting}
+\step1 \emph{Line 5.} All four conditions must hold; any doubt means ``read it again''. \code{_key} returns
+\code{(None, None)} for snapshots made before size and mtime were recorded, which forces a read.
+\step2 \emph{Lines 8--13.} One extra file per album folder that lacks a cover; \code{seen} stops a folder being added
+twice, and the \code{.none} marker stops endless retries for albums with no art.
+\step3 \emph{Line 14.} \code{changed[:None]} is the whole list, so without \code{--limit} nothing is cut.
+
+\begin{lstlisting}[language=Python,style=walk,caption={\texttt{adb\_pull\_head} and \texttt{scan\_track}}]
+def adb_pull_head(device_path: str, dest: Path) -> bool:
+    blocks = (PULL_KB * 1024) // 512
+    safe   = device_path.replace("'", r"'\''")
+    r = subprocess.run(
+        [_ADB_EXE, "exec-out", f"dd if='{safe}' bs=512 count={blocks} 2>/dev/null"],
+        capture_output=True, timeout=60)
+    if r.returncode == 0 and r.stdout:
+        dest.write_bytes(r.stdout)
+        return True
+    return False
+
+def scan_track(track: dict, tmp_dir: Path) -> tuple[str, dict]:
+    path, ext = track["_data"], track["ext"]
+    tmp_file = tmp_dir / f"_tc_{track['_id']}{ext}"
+    try:
+        if not adb_pull_head(path, tmp_file):
+            return path, {"error": True, "has_apic": False, ...,
+                          "issues": ["ADB read failed -- device disconnected or path changed"]}
+        result = parse_tags(tmp_file, ext)
+        result.update(audio_info(str(tmp_file), ext))
+        if ext == ".flac" and not result.get("has_apic"):
+            result["has_apic"] = _flac_header(str(tmp_file)).get("has_apic", False)
+        # ... storage, ext, duration ...
+        save_thumb(str(tmp_file), ext, path)
+        return path, result
+    finally:
+        tmp_file.unlink(missing_ok=True)
+\end{lstlisting}
+\step1 \emph{Lines 2--5.} \code{dd} reads \code{count} blocks of 512 bytes (1,024 blocks = 512\,KB). \code{adb exec-out}
+returns raw bytes; \code{adb shell} may rewrite line endings and corrupt binary data. This is why the scanner calls
+\code{adb.exe} directly instead of the text-based \code{_adb_cmd}.
+\step2 \emph{Line 14.} The temp file is named by the track's media ID, so three threads never share a file.
+\step3 \emph{Lines 19--22.} Three readers on the same bytes: tags, audio quality, and (for FLAC) a hand-made cover check.
+\step4 \emph{Lines 26--27.} \code{finally} deletes the temp file whatever happened.
+
+\begin{lstlisting}[language=Python,style=walk,caption={\texttt{\_flac\_header}}]
+def _flac_header(path: str) -> dict:
+    b = Path(path).read_bytes()
+    if b[:4] != b"fLaC" or len(b) < 26:
+        return {}
+    x = int.from_bytes(b[18:26], "big")
+    out = {"rate": x >> 44, "bits": ((x >> 36) & 0x1F) + 1, "has_apic": False}
+    i = 4
+    while i + 4 <= len(b):
+        last, btype, blen = b[i] & 0x80, b[i] & 0x7F, int.from_bytes(b[i + 1:i + 4], "big")
+        if btype == 6:
+            out["has_apic"] = True
+        if last:
+            break
+        i += 4 + blen
+    return out
+\end{lstlisting}
+\inwords Lines 5--6 decode STREAMINFO as worked through earlier in this chapter. Lines 7--14 walk the metadata blocks:
+each starts with one byte holding a ``last block'' bit (\code{0x80}) and a 7-bit type (\code{0x7F}), then a 3-byte length.
+Type 6 is PICTURE. Line 14 jumps over the block body. The loop also ends when the bytes run out, so a cover cut off by the
+512\,KB limit is still detected. mutagen itself refuses such a file, which is why this exists.
+
+\begin{lstlisting}[language=Python,style=walk,caption={\texttt{\_media\_row}}]
+def _media_row(t: dict, r: dict) -> dict:
+    size, mtime = _key(t)
+    bitrate = r.get("bitrate")
+    if not bitrate and size and int(t.get("duration") or 0) > 0:
+        bitrate = int(size * 8 * 1000 / int(t["duration"]))   # average over the whole file
+    return {"path": t["_data"], "size": size, "mtime": mtime, "codec": r.get("codec"),
+            "bits": r.get("bits"), "rate": r.get("rate"), "bitrate": bitrate,
+            "has_art": int(bool(r.get("has_apic"))), "scanned_at": int(time.time())}
+\end{lstlisting}
+\inwords With no bitrate in the header, it is estimated: bytes $\times 8$ / seconds (\code{duration} is in ms, hence
+$\times 1000$). A 30\,MB FLAC of 200\,s gives $30{,}000{,}000 \times 8 / 200 = 1{,}200{,}000$\,bit/s, i.e. 1,200\,kbps.
+
+\begin{remark}[the bug in the first lines]
+The module used to start with \code{PROJECT = Path(__file__).parent} and look for \code{PROJECT / "walkman_snapshot.json"}.
+After the September reorganisation that meant \code{src/walkman_snapshot.json}, which doesn't exist, so every run had
+stopped at ``snapshot not found''. It now uses \code{config.STATE_DIR}.
+\end{remark}
+
+\subsection{Library views: \texttt{library\_index.py}}\label{sec:code-views}
+\codepart{What it is} Pure functions that turn the snapshot plus the scan results into the rows each library page shows.
+It never touches the device.
+
+\codepart{Pseudocode}
+\begin{lstlisting}[style=pseudo]
+load():   rows = snapshot; for each row: copy codec/bits/rate/bitrate/art from media_info by path
+is_hires(row):  codec is lossless AND (bits > 16 OR rate > 48000)
+quality(row):   "24/96" if bits and rate known; else "320k" from bitrate; else ""
+songs / albums / artists(rows):  group and sort into table rows (the device path rides along, hidden)
+search(rows, q):  artists, then albums, then songs whose text contains q
+memberships():  { "SD card/Music/..." : favorite?, playlists } from the plan file
+inspect(row):   the (label, value) pairs for the inspector panel
+\end{lstlisting}
+
+\codepart{Main functions}
+\begin{functable}
+\code{load} & Snapshot joined with \code{media_info} & \code{main} at start-up and Reload\\
+\code{is_hires}, \code{quality}, \code{_fmt} & The Hi-Res rule and the Format text & views, inspector\\
+\code{songs}, \code{albums}, \code{artists}, \code{search} & Table rows for each page & \code{main.LIBRARY_VIEWS}\\
+\code{album_tiles}, \code{thumb_path} & Album grid data; cover cache path & album grid, scanner\\
+\code{memberships}, \code{device_key} & Favorites and playlists per file & inspector\\
+\code{inspect}, \code{inspect_album} & Inspector contents & library pages, album grid\\
+\end{functable}
+
+\codepart{How it runs with other files} Reads \code{state/walkman_snapshot.json} (from \code{walkman_tree_gen}), the
+\code{media_info} table (from \code{walkman_tag_scan}) and the plan file. Only \code{main.py} and the scanner (for
+\code{thumb_path}) import it.
+
+\codepart{Decisions and why}
+\begin{itemize}
+\item \emph{Pure functions over plain lists and dicts,} so every view can be tested without a window or a device.
+\item \emph{The codec beats the extension:} an \code{.m4a} can hold lossy AAC or lossless ALAC.
+\item \emph{Rows are tuples ending with the device path.} The table shows the first five columns; Play, Lyrics, Trim and the
+inspector read the hidden path as \code{row[5]}, so adding quality to the Format text needed no column changes.
+\end{itemize}
+
+\codepart{The real code, line by line}
+\begin{lstlisting}[language=Python,style=walk,caption={\texttt{library\_index} core}]
+def load() -> list:
+    try:
+        rows = json.loads(SNAPSHOT.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(rows, list):
+        return []
+    media = sync_state.load_media_info()
+    for r in rows:
+        m = media.get(r.get("_data"))
+        if m:
+            r.update(codec=m["codec"], bits=m["bits"], rate=m["rate"], bitrate=m["bitrate"],
+                     has_art=m["has_art"])
+    return rows
+
+def is_hires(r: dict) -> bool:
+    lossless = (r.get("codec") or (r.get("ext") or "").lstrip(".")) in LOSSLESS
+    return lossless and ((r.get("bits") or 0) > 16 or (r.get("rate") or 0) > 48000)
+
+def quality(r: dict) -> str:
+    if r.get("bits") and r.get("rate"):
+        return f"{r['bits']}/{r['rate'] / 1000:g}"
+    if r.get("bitrate"):
+        return f"{round(r['bitrate'] / 1000)}k"
+    return ""
+\end{lstlisting}
+\step1 \emph{Lines 8--13} are a join in plain Python: one dict lookup per row, 11,701 lookups in a few milliseconds.
+\step2 \emph{Line 18.} \code{(r.get("bits") or 0)} turns ``not scanned'' into 0, so an unscanned file is never Hi-Res.
+\step3 \emph{Line 22.} \code{:g} prints \code{96.0} as \code{96} and \code{88.2} as \code{88.2}.
+
+\begin{lstlisting}[language=Python,style=walk,caption={\texttt{library\_index.search}}]
+def search(rows: list, q: str) -> list:
+    q = (q or "").lower().strip()
+    if not q:
+        return []
+    hit = lambda *xs: q in " ".join(x or "" for x in xs).lower()
+    out = [("Artist", a, f"{n_al} albums, {n} tracks") for a, n_al, n in artists(rows) if hit(a)]
+    out += [("Album", al, f"{ar} · {n} tracks · {fmt}") for al, ar, n, fmt in albums(rows) if hit(al, ar)]
+    out += [("Song", t, f"{ar} · {al}") for t, ar, al, *_ in songs(rows) if hit(t)]
+    return out
+\end{lstlisting}
+\inwords \code{hit} joins the searched fields and looks for the lower-cased query inside. In line 8,
+\code{for t, ar, al, *_ in ...} keeps the first three fields of each song tuple and ignores the rest.
+
+\subsection{The library pages and album grid: \texttt{main.py}}\label{sec:code-gui}
+\codepart{What it is} The part of the window that shows the library: one generic table page, the album grid, and the
+inspector panel.
+
+\codepart{Pseudocode}
+\begin{lstlisting}[style=pseudo]
+build_library_page(name):
+    columns, view = LIBRARY_VIEWS[name];  rows = view(library)
+    top bar: title, count, Reload, Refresh library, (Hi-Res: Scan quality), search box
+    right: inspector panel
+    if name is Albums: build the album grid instead of a table; return
+    table; on each key press: show only rows whose text contains the query
+    on select: fill the inspector (+ Edit tags, Add to playlist, Queue/Remove favorite)
+    on double-click: Play (songs), open their albums (artists), open the hit (search)
+album grid paint():
+    first = floor(scroll_top / tile_height) * columns
+    last  = (floor((scroll_top + view_height) / tile_height) + 1) * columns
+    draw tiles first..last that aren't drawn yet (cover or placeholder, two text lines)
+    call paint() on every scroll; re-layout on every resize
+\end{lstlisting}
+
+\codepart{Main functions}
+\begin{functable}
+\code{_build_library_page} & Table page for any entry in \code{LIBRARY_VIEWS} & \code{_show_page}\\
+\code{_build_album_grid} & Virtualised cover grid & \code{_build_library_page}\\
+\code{_show_inspector} & Draws (label, value) pairs and action buttons & select handlers\\
+\code{_goto} & Opens a page with its search box filled (drill-down) & artist and search double-click\\
+\code{_global_search} & Sidebar search to the Search page & Enter in the sidebar box\\
+\code{_set_mode} & Library/Operator mode; rebuilds the sidebar & sidebar button\\
+\code{_thumb} & Opens and caches a cover image & album grid\\
+\end{functable}
+
+\codepart{How it runs with other files} Rows come from \code{library_index}; covers from \code{state/thumbs}; favorite
+status from \code{plan_edit}; the edit actions open dialogs that call \code{tag_edit} and \code{plan_edit}
+(Sections~\ref{sec:code-tagedit} and~\ref{sec:code-plan}).
+
+\codepart{Decisions and why}
+\begin{itemize}
+\item \emph{One generic page} driven by \code{LIBRARY_VIEWS}; a new view is one dictionary entry.
+\item \emph{Filtering on the displayed text,} so typing \code{24/} filters by quality with no extra code.
+\item \emph{Draw only visible tiles:} 24 tiles on screen instead of 3,991.
+\item \emph{Keep image objects in a cache.} Tk shows nothing once the last Python reference to an image is gone, so the
+cache is also what keeps covers on screen.
+\end{itemize}
+
+\codepart{The real code, line by line}
+\begin{lstlisting}[language=Python,style=walk,caption={Table filtering and selection}]
+        def fill(_=None):
+            q = search.get().lower()
+            tree.delete(*tree.get_children())
+            for r in rows:
+                if not q or q in " ".join(map(str, r)).lower():
+                    tree.insert("", "end", values=r)
+
+        def on_select(_=None):
+            v = tree.item(tree.selection()[0], "values")
+            if tracks:
+                r = library_index.find(self._library, v[5])
+                fav = plan_edit.is_favorite(plan_edit.load(), r)
+                self._show_inspector(inspector, library_index.inspect(r, self._members()), actions=[
+                    ("Edit tags...", lambda: self._tag_sheet([r])),
+                    ("Add to playlist...", lambda: self._playlist_editor(add_row=r)),
+                    ("Remove from favorites queue" if fav else "Queue as favorite",
+                     lambda: self._toggle_favorite(r, on_select))])
+\end{lstlisting}
+\inwords \code{fill} empties the table and re-inserts matching rows on every key press. \code{v[5]} is the hidden path.
+\code{_members()} loads the plan once and caches it; \code{_toggle_favorite} clears that cache and calls \code{on_select}
+again, so the panel redraws with the new state.
+
+\begin{lstlisting}[language=Python,style=walk,caption={\texttt{\_build\_album\_grid} (drawing)}]
+        def paint(*_):
+            cols, shown = st["cols"], st["shown"]
+            y0 = canvas.canvasy(0)
+            first = int(y0 // th) * cols
+            last = min(len(shown), (int((y0 + canvas.winfo_height()) // th) + 1) * cols)
+            for i in range(first, last):
+                if i in st["drawn"]:
+                    continue
+                st["drawn"].add(i)
+                al, ar, n, fmt, path = shown[i]
+                x, y = (i % cols) * tw + 10, (i // cols) * th + 10
+                img = self._thumb(path)
+                # ... cover image (or a placeholder) and two text lines at (x, y) ...
+
+        canvas.configure(yscrollcommand=lambda a, b: (bar.set(a, b), paint()))
+        canvas.bind("<Configure>", layout)
+\end{lstlisting}
+\inwords Line 3: \code{canvasy(0)} is how far the user has scrolled. Lines 4--5 are the visible-range formula. Lines 7--9
+skip tiles already drawn. Line 11: tile \code{i} sits in column \texttt{i \% cols}, row \texttt{i // cols}. Line 15 wraps the
+scroll bar's callback so every scroll also paints; line 16 re-lays out the grid when the window is resized.
+
+\subsection{The tag editor: \texttt{tag\_edit.py}}\label{sec:code-tagedit}
+\codepart{What it is} Editing tags of one track or a whole album, plus the lookup of candidate tags.
+
+\codepart{Pseudocode}
+\begin{lstlisting}[style=pseudo]
+apply(local_file, changes, overwrite_genre=False, cover=None):
+    open with mutagen's "easy" interface (same keys for MP3, FLAC, M4A)
+    for each changed field:
+        genre: skip if the file already has a real genre and overwrite_genre is off
+        write it (an empty value removes the tag)
+    save (MP3: ID3 v2.3)
+    if cover: normalise to baseline JPEG <= 500 px and embed
+    return what was actually written
+edit_on_device(device_path, changes):
+    pull the file into a temp folder
+    written = apply(...);  if nothing changed: done
+    copy_file_to_device(overwrite=True)        (sidecar, verify, swap)
+    verify_on_device -> SHA256 or SIZE = success
+album_changes(tracks, shared, renumber):  album-wide fields to every track; "i/N" track numbers if renumber
+lookup(artist, album):  up to 5 Deezer + 5 MusicBrainz candidates; nothing applied
+\end{lstlisting}
+
+\codepart{Main functions}
+\begin{functable}
+\code{read_tags}, \code{apply} & Read and write tags on a local file & \code{edit_on_device}, tests\\
+\code{edit_on_device} & Pull, edit, safe push, verify & tag-sheet dialog (worker thread)\\
+\code{album_changes} & Per-track job list for an album edit & tag-sheet dialog\\
+\code{device_target} & Device path to (storage, folders, name) & \code{edit_on_device}, \code{plan_edit.entry}\\
+\code{lookup}, \code{fetch_cover} & Candidate tags and covers & lookup picker\\
+\end{functable}
+
+\codepart{How it runs with other files}
+\begin{lstlisting}[style=pseudo]
+tag sheet (main.py) --> tag_edit.edit_on_device --> adb pull --> apply (mutagen, cover_art)
+                                                --> adb_transfer.copy_file_to_device(overwrite=True)
+                                                --> mk37_wiring._verify_on_device
+\end{lstlisting}
+
+\codepart{Decisions and why}
+\begin{itemize}
+\item \emph{Edit a copy in the temp folder.} Nothing edits tags inside a file on an Android device safely; and the
+tag-write gate allows local preparation copies (Section~\ref{sec:code-gate}).
+\item \emph{Only changed fields,} so values the device's index reports slightly differently are not written back by accident.
+\item \emph{Genre fill-only unless ticked} and \emph{ID3 v2.3}: the owner's rule and the player's limit.
+\item \emph{Lookup never applies by itself;} automatic guesses are how wrong genres once spread to hundreds of files.
+\end{itemize}
+
+\codepart{The real code, line by line}
+\begin{lstlisting}[language=Python,style=walk,caption={\texttt{tag\_edit.apply}}]
+def apply(path, changes: dict, *, overwrite_genre: bool = False, cover: bytes = None) -> dict:
+    f = mutagen.File(path, easy=True)
+    if f.tags is None:
+        f.add_tags()
+    written = {}
+    for k, v in changes.items():
+        if k not in FIELDS or v is None:
+            continue
+        old = (f.tags.get(k) or [""])[0]
+        if k == "genre" and not overwrite_genre and not _empty_genre(old):
+            continue                                       # fill-only unless asked
+        if v != old:
+            if v:
+                f.tags[k] = [v]
+            elif k in f.tags:
+                del f.tags[k]
+            written[k] = v
+    ext = Path(path).suffix.lower()
+    if ext == ".mp3":
+        f.save(v2_version=3)
+    else:
+        f.save()
+    if cover:
+        _set_cover(path, ext, cover)
+        written["cover"] = f"{len(cover)} bytes"
+    return written
+\end{lstlisting}
+\step1 \emph{Line 2.} MP3 stores a title as \code{TIT2}, FLAC as \code{TITLE}, M4A as \texttt{\textbackslash xa9nam};
+\code{easy=True} gives all three the same keys, so one loop handles every format.
+\step2 \emph{Line 9.} Tag values are lists (a song can have two artists); the editor uses the first.
+\step3 \emph{Line 10.} \code{_empty_genre} treats blank, ``Unknown'', ``Other'' and the ID3 code \code{(12)} as empty.
+\step4 \emph{Line 17.} \code{written} records real changes; the caller skips the push when it is empty.
+
+\begin{lstlisting}[language=Python,style=walk,caption={\texttt{tag\_edit.edit\_on\_device}}]
+def edit_on_device(data_path, changes, *, overwrite_genre=False, cover=None, log=print) -> bool:
+    import adb_transfer as adb
+    import config
+    import mk37_wiring
+    storage, parts, name = device_target(data_path)
+    with tempfile.TemporaryDirectory(prefix="walkman_tagedit_") as tmp:
+        local = Path(tmp) / name
+        adb._adb_cmd(["pull", data_path, str(local)], timeout=300, check=False)
+        if not local.exists():
+            log(f"[TagEdit] could not pull {data_path}")
+            return False
+        written = apply(local, changes, overwrite_genre=overwrite_genre, cover=cover)
+        if not written:
+            log(f"[TagEdit] no change: {name}")
+            return True
+        adb.copy_file_to_device(local, parts, config.DEVICE_NAME, storage, overwrite=True)
+        tier = mk37_wiring._verify_on_device(str(local), "/".join(parts + [name]), storage_name=storage)
+    ok = tier in ("SHA256", "SIZE")
+    log(f"[TagEdit] {'OK' if ok else 'VERIFY FAILED'} ({tier}) {name}: {written}")
+    return ok
+\end{lstlisting}
+\inwords Imports are inside the function (lines 2--4) so that importing \code{tag_edit}, for instance in tests, doesn't pull in
+the device stack. Line 7 keeps the original name because \code{copy_file_to_device} names the device file after the
+local one. Lines 16--17 run inside the \code{with} block, while the local file still exists to hash.
+
+\subsection{The playlist editor: \texttt{plan\_edit.py} operations}\label{sec:code-plan}
+\codepart{What it is} The list operations behind the playlist editor and the favorites queue. Loading and saving the plan
+file are covered in Section~\ref{sec:code-planfile}.
+
+\codepart{Pseudocode}
+\begin{lstlisting}[style=pseudo]
+entry(row):     plan entry {artist, title, album, device: {storage, parts, filename}}
+add(plan, name, rows):  append entries to the playlist (creating it if new)
+move(list, i, to):      clamp `to` into range; take item i out; insert it at `to`
+dedupe(list):           keep the first occurrence of each file, in order
+queue_favorite / unqueue_favorite(row):  add to / remove from favorites (no duplicates)
+push_playlist(name):    build the .m3u8 text; write it to Music/ on the SD card
+\end{lstlisting}
+
+\codepart{Decisions and why}
+\begin{itemize}
+\item \emph{Reuse the existing writer} (\code{walkman_playlist_import.build_m3u8}) so GUI-made playlists are byte-for-byte
+the same as tool-made ones.
+\item \emph{Unqueue doesn't un-star.} The favorites tool only turns stars on (the star is a toggle, so it checks first);
+removing an entry only stops the plan re-applying and protecting it. The GUI says so.
+\end{itemize}
+
+\begin{lstlisting}[language=Python,style=walk,caption={\texttt{plan\_edit.move} and \texttt{dedupe}}]
+def move(lst: list, i: int, to: int) -> int:
+    to = max(0, min(len(lst) - 1, to))
+    lst.insert(to, lst.pop(i))
+    return to
+
+def dedupe(lst: list) -> int:
+    seen, out = set(), []
+    for e in lst:
+        if key(e) not in seen:
+            seen.add(key(e))
+            out.append(e)
+    removed = len(lst) - len(out)
+    lst[:] = out
+    return removed
+\end{lstlisting}
+\inwords ``Up'' is \code{move(lst, i, i-1)}, ``To top'' is \code{move(lst, i, 0)}. In \code{dedupe}, \code{lst[:] = out}
+replaces the list's contents \emph{in place}, so the playlist inside \code{plan} changes; \code{lst = out} would only rebind
+the local name and the plan would keep its repeats.
+
+\subsection{Two small additions}\label{sec:code-small}
+\codepart{Lyrics timing (\texttt{lyrics\_fetch.shift\_lrc})} Moves every \code{[mm:ss.xx]} stamp by an offset. Decision:
+it is applied when writing a \code{.lrc} file, not when fetching, so the fetched text stays the source and the offset can
+change.
+\begin{lstlisting}[language=Python,style=walk]
+def shift_lrc(lrc: str, offset_ms: int) -> str:
+    import re
+    def fix(m):
+        t = max(0, round((int(m.group(1)) * 60 + float(m.group(2))) * 1000) + int(offset_ms))
+        return f"[{t // 60000:02d}:{t % 60000 / 1000:05.2f}]"
+    return re.sub(r"\[(\d+):(\d{1,2}(?:\.\d+)?)\]", fix, lrc) if offset_ms else lrc
+\end{lstlisting}
+\inwords \code{re.sub} with a function calls \code{fix} for every stamp: convert to ms, shift, clamp at 0, format back.
+Header tags like \code{[ti:Title]} have letters, not digits, so they pass through. Example: \code{[01:59.90]} plus 600\,ms
+is 120,500\,ms, printed \code{[02:00.50]}.
+
+\codepart{Restore space check (\texttt{walkman\_backup.restore})} Before pushing, the missing files' total size is compared
+with the storage's free space (\code{df -k}, fourth column $\times$ 1,024), keeping 200\,MB spare. Decision: all or nothing per
+storage, so a restore never stops half-way with the card full.
+\begin{lstlisting}[language=Python,style=walk]
+        need, free = sum(f.stat().st_size for f, _ in todo), _free_bytes(root)
+        if execute and free >= 0 and need > free - 200 * 1024 * 1024:
+            print(f"[Restore] NOT ENOUGH SPACE on {label}; nothing pushed there.", flush=True)
+            failed += 1
+            continue
+\end{lstlisting}
+\inwords If the free space can't be read (\code{free} is $-1$), the check is skipped rather than blocking every restore.

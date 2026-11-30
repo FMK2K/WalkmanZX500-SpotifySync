@@ -1,0 +1,215 @@
+%% ------------------------------------------------------------------ code: interfaces
+\section{The code}\label{sec:code-iface}
+Three pieces of code make up the device interface: the one function every ADB command goes through, the router that
+picks a transport for a copy, and the reader that lists the library from Android's media index.
+
+\subsection{The ADB channel: \texttt{adb\_transfer}}\label{sec:code-adb}
+\codepart{What it is} The lowest layer of device access. Every other module that talks to the Walkman over ADB, including
+the guarded delete and verify functions in Chapter~\ref{ch:safety}, does so through \code{_adb_cmd}.
+
+\codepart{Pseudocode}
+\begin{lstlisting}[style=pseudo]
+adb_cmd(args, timeout, check=False):
+    if args look like ["shell", "sh", "-c", script]: use ["shell", script]
+    command = [adb.exe] + (["-s", serial] if a serial is set) + args
+    wait for the device lock (one ADB command at a time, across all programs)
+    run the command; decode output as UTF-8, replacing bad bytes
+    on success: return the output text
+    on a failed command: return "" (or raise, if check=True)
+    on a timeout: always raise
+shell_quote(s):  wrap in '...', turning each ' inside into '\''
+\end{lstlisting}
+
+\codepart{Main functions}
+\begin{functable}
+\code{_adb_cmd} & Runs one ADB command, returns its output & almost every device module\\
+\code{_device_io_lock} & Cross-process lock around each command & \code{_adb_cmd}, push helpers\\
+\code{_shell_quote} & Quotes a path for the device shell & every module building shell commands\\
+\code{_get_storage_path} & Storage name to mount point (\code{SD card} to \code{/storage/4A21-0000}) & transport, verify, delete\\
+\code{copy_file_to_device} & Pushes one file (with safe overwrite) & \code{mtp_transfer} router, \code{tag_edit}, fill tools\\
+\code{_exists}, \code{_mv}, \code{_rm_f}, \code{_mkdir_p} & Small shell helpers & this module, \code{device_delete} (quoting)\\
+\end{functable}
+
+\codepart{How it runs with other files}
+\begin{lstlisting}[style=pseudo]
+device_delete.delete --+
+mk37_wiring._verify_on_device --+--> adb_transfer._adb_cmd --> _device_io_lock --> adb.exe --> Walkman
+walkman_tag_scan (exec-out dd) -+        (state/.device_io.lock)
+mtp_transfer.copy_file_to_device --> adb_transfer.copy_file_to_device --> _adb_cmd ...
+\end{lstlisting}
+(\code{walkman_tag_scan} calls \code{adb.exe} directly for its binary reads, because \code{_adb_cmd} decodes output as text.)
+
+\codepart{Decisions and why}
+\begin{itemize}
+\item \emph{One function for every command} means one place to add the lock, the encoding fix and the timeout rule.
+\item \emph{A lock across processes.} The GUI, a pipeline subprocess and a hand-run tool can all be alive at once; two ADB
+commands at the same moment have produced corrupt transfers.
+\item \emph{The lock fails open after 90 s.} A multi-hour run stalling forever because another program forgot to let go is
+worse than the small risk of two commands overlapping.
+\item \emph{Empty string on failure, exception on timeout.} ``Does it exist?'' probes need a simple false; a hang must never be
+silent.
+\end{itemize}
+
+\codepart{The real code, line by line}
+\begin{lstlisting}[language=Python,style=walk,caption={\texttt{adb\_transfer.\_adb\_cmd} (docstring removed)}]
+def _adb_cmd(args: list, timeout: int = ADB_TIMEOUT,
+             input_data: str = None, check: bool = False) -> str:
+    if len(args) == 4 and args[0] == "shell" and args[1] == "sh" and args[2] == "-c":
+        args = ["shell", args[3]]
+    cmd = [_ADB_EXE]
+    if ADB_SERIAL:
+        cmd += ["-s", ADB_SERIAL]
+    cmd += args
+    try:
+        with _device_io_lock():
+            result = subprocess.run(
+                cmd, capture_output=True, text=True,
+                encoding="utf-8", errors="replace",
+                timeout=timeout, input=input_data, check=check,
+            )
+        return (result.stdout or "").strip()
+    except subprocess.TimeoutExpired:
+        log.warning(f"adb command timed out: {cmd}")
+        raise
+    except subprocess.CalledProcessError as e:
+        if check:
+            raise
+        log.debug(f"adb command failed (rc={e.returncode}): {' '.join(cmd)}")
+        return ""
+    except FileNotFoundError:
+        log.error(f"adb not found at '{_ADB_EXE}' -- install Android Platform Tools")
+        if check:
+            raise
+        return ""
+\end{lstlisting}
+\step1 \emph{Lines 3--4, a silent-bug fix.} Passed as four separate arguments, \code{sh -c script} ran on the device as if
+the script were empty: \code{test -e} said real files didn't exist and \code{find} listed the wrong folder, with no error. Joining
+them fixed a whole family of ``ADB is flaky'' reports.
+\step2 \emph{Lines 5--8.} \code{_ADB_EXE} is the \code{adb.exe} found at import time; a serial is added only when several
+devices are connected.
+\step3 \emph{Line 10.} The lock (below).
+\step4 \emph{Lines 11--16.} \code{encoding="utf-8", errors="replace"}: Windows would otherwise decode the output as cp1252 and
+crash on the first Japanese or Arabic artist name. \code{stdout or ""} covers adb being killed with no output.
+\step5 \emph{Lines 17--29.} The failure rules described above.
+
+\begin{lstlisting}[language=Python,style=walk,caption={\texttt{adb\_transfer.\_device\_io\_lock} (shortened)}]
+@_contextlib.contextmanager
+def _device_io_lock(timeout: float = _DEVICE_LOCK_TIMEOUT_S):
+    if not _MSVCRT_AVAILABLE:
+        yield
+        return
+    f = open(_DEVICE_LOCK_PATH, "a+b")          # state/.device_io.lock
+    acquired = False
+    try:
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                f.seek(0)
+                _msvcrt.locking(f.fileno(), _msvcrt.LK_NBLCK, 1)
+                acquired = True
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    log.warning("  [ADB/Lock] Could not acquire device I/O lock ... proceeding without it")
+                    break
+                time.sleep(_DEVICE_LOCK_POLL_S)
+        yield
+    finally:
+        if acquired:
+            f.seek(0)
+            _msvcrt.locking(f.fileno(), _msvcrt.LK_UNLCK, 1)
+        f.close()
+\end{lstlisting}
+\inwords The lock is one byte of a file in \code{state/}, locked with Windows' own file locking (line 13). A second process
+gets \code{OSError} and retries every 0.15\,s (line 20). When a process dies, Windows releases its lock, so a crash can't
+leave the device locked. \code{@contextmanager} turns the function into a \code{with} block: everything before
+\code{yield} runs on entry, the \code{finally} part on exit.
+
+\begin{lstlisting}[language=Python,style=walk,caption={\texttt{adb\_transfer.\_shell\_quote}}]
+def _shell_quote(s: str) -> str:
+    return "'" + s.replace("'", "'\\''" ) + "'"
+\end{lstlisting}
+\inwords Inside single quotes the shell takes everything literally, except that a single quote can't appear. So each one
+becomes \code{'\''}: close the quote, an escaped quote, reopen. \code{Let's Go} becomes \code{'Let'\''s Go'}.
+
+\subsection{Choosing a transport: \texttt{mtp\_transfer.copy\_file\_to\_device}}\label{sec:code-router}
+\codepart{What it is} The router every sync path calls to copy a file. Callers don't know or care which transport ran.
+
+\codepart{Pseudocode}
+\begin{lstlisting}[style=pseudo]
+copy_file_to_device(src, folder, device, storage, overwrite):
+    if LOCALSEND_ENABLED and storage is internal:
+        try LocalSend over Wi-Fi; on success return
+    try ADB (adb_transfer.copy_file_to_device) if adb is available
+    on failure, or if ADB is unavailable: try Windows COM/MTP (mtp_transfer_com)
+    if COM keeps thrashing within this call: give up on COM and prefer ADB next time
+    return the storage the file went to
+\end{lstlisting}
+
+\codepart{Decisions and why}
+\begin{itemize}
+\item \emph{One router, interchangeable backends.} Adding LocalSend as a third transport changed one function and no
+callers.
+\item \emph{ADB first.} It is fast, scriptable and reports real errors; Windows MTP reports success on zero-byte copies.
+\item \emph{The router doesn't verify.} Verification is done once, above it, by \code{transfer_via_legacy_with_quorum}
+(Section~\ref{sec:code-verify}), so every transport is checked the same way.
+\end{itemize}
+
+\subsection{Listing the library: \texttt{walkman\_tree\_gen.py}}\label{sec:code-snapshot}
+\codepart{What it is} The script that writes \code{state/walkman_snapshot.json}, the list of every track on the device that
+all library views start from.
+
+\codepart{Pseudocode}
+\begin{lstlisting}[style=pseudo]
+(optionally) wait until the SD card is indexed and the count stops changing
+rows   = adb shell content query  content://media/external/audio/media  (columns: PROJECTION)
+genres = for each genre in the genre table: which tracks belong to it
+for each row: add ext, storage (sd / internal), "m:ss" duration, genre
+refuse to save if: the genre table didn't answer, or fewer than 500 SD tracks,
+                   or the new list is 30% or more smaller than the last one
+save the list
+\end{lstlisting}
+
+\codepart{Main functions}
+\begin{functable}
+\code{query_mediastore} & One \code{content query} for every audio file & \code{main}\\
+\code{query_genres} & Track-to-genre map from the genre tables & \code{main}\\
+\code{_parse_content_rows} & Turns the text output into dicts & both queries\\
+\code{main} & Builds rows, checks them, writes the snapshot & GUI ``Refresh library'', spiral, \code{run-tool}\\
+\end{functable}
+
+\codepart{How it runs with other files} Its output is read by \code{library_index} (the GUI),
+\code{walkman_tag_scan} (which files to scan), \code{cohort_classifier} (pipeline cohorts), \code{walkman_dedup}
+(fast path) and \code{snapshot_cross_check}. It calls \code{adb} directly; it only reads.
+
+\codepart{Decisions and why}
+\begin{itemize}
+\item \emph{Android's index, not a file walk.} One command returns 11,701 rows with tags and durations in seconds.
+\item \emph{Size and modified time are included} (\code{_size}, \code{date_modified}) so the header scanner can skip unchanged
+files (Section~\ref{sec:code-scan}). Android 9 names the column \code{_size}; asking for \code{size} fails the whole query.
+\item \emph{Three refusal checks.} A half-indexed device right after connecting once produced a ``library'' missing most of
+its music, which later tools would have treated as missing files.
+\end{itemize}
+
+\codepart{The real code, line by line}
+\begin{lstlisting}[language=Python,style=walk,caption={\texttt{walkman\_tree\_gen} projection and parser}]
+PROJECTION = "_id,_data,title,artist,album,album_artist,year,track,duration,mime_type,_size,date_modified"
+
+def _parse_content_rows(raw):
+    rows = []
+    for line in raw.splitlines():
+        m = re.match(r"Row: \d+ (.+)", line)
+        if not m:
+            continue
+        entry = {}
+        for pair in re.split(r", (?=[a-z_]+=)", m.group(1)):
+            k, _, v = pair.partition("=")
+            entry[k.strip()] = None if v.strip() == "NULL" else v.strip()
+        rows.append(entry)
+    return rows
+\end{lstlisting}
+\inwords The device prints one line per file:
+\code{Row: 0 _id=12704, _data=/storage/.../x.m4a, title=Rain, Beat, artist=...}. Splitting on every comma would break the
+title ``Rain, Beat''. Line 10 splits only on a comma \emph{followed by a column name and an equals sign}
+(\code{(?=[a-z_]+=)} is a look-ahead: it checks what follows without consuming it). \code{partition("=")} splits at the first
+\code{=} only, so values that contain \code{=} survive.

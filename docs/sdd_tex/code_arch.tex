@@ -1,0 +1,249 @@
+%% ------------------------------------------------------------------ code: architecture
+\section{The code}\label{sec:code-arch}
+This section opens the files behind the architecture: how the program starts, how the pipeline decides what to run,
+and how a single tool is launched. Line numbers in the listings count from the start of each excerpt. Excerpts are
+shortened only where marked \code{# ...}; everything else is copied from the source (commit \code{4744643}).
+
+\subsection{How to read a module in this codebase}\label{sec:code-reading}
+Five habits run through almost every file:
+\begin{enumerate}
+\item \textsc{Flat imports.} Modules import each other by bare name: \code{import config},
+\code{import adb_transfer as adb}. This works because \code{src/} is put on \code{sys.path} by \code{run.py}, by
+\code{tests/conftest.py}, or by Python itself when a script in \code{src/} is run directly.
+\item \textsc{Config through getattr.} Settings are read as \code{getattr(config, "NAME", default)}, not
+\code{config.NAME}. If a setting is renamed or removed, the code falls back to a safe default instead of crashing.
+\item \textsc{Dated comments explain the why.} A comment like \texttt{\# 2026-09-07 -- SAFE OVERWRITE. Previously \ldots}
+records the incident that made the code look the way it does. Read it before ``simplifying'' anything: most odd-looking lines
+are scar tissue from a real failure.
+\item \textsc{Never raise from a loop body.} Functions called once per file (delete, verify, scan) catch their own errors
+and return a status. One bad file must not stop an overnight run over eleven thousand others.
+\item \textsc{State goes to \texttt{config.STATE\_DIR}.} Never \code{Path(__file__).parent}: since the September 2026 move
+to \code{src/}, that points at the code folder, not the data folder (Section~\ref{sec:code-scan} has a real example).
+\end{enumerate}
+
+\subsection{Start-up: \texttt{run.py}, \texttt{main.main}, \texttt{App.\_build\_ui}}\label{sec:code-start}
+\codepart{What it is} The launcher and the code that builds the window: the first thing that runs, and the reason the
+window appears before the slow parts are ready.
+
+\codepart{Pseudocode}
+\begin{lstlisting}[style=pseudo]
+run.py:  put src/ on the import path; call main.main()
+main():  try: app = App(); app.mainloop()
+         on error: write the traceback to startup_error.txt, then re-raise
+App():   start dialog_watcher and resource_monitor (background threads)
+         load the library from disk (never the device)
+         create an empty frame for every page in NAV
+         build only Overview, Sync & Pipeline, Backup & Restore
+         show Overview
+         50 ms later: build the ~100 tool rows (_ensure_tools)
+show_page(name):
+         if it is a library page and still empty: build it now
+         else if the tool rows are not built yet: build them now
+         pack the page; highlight its sidebar button
+\end{lstlisting}
+
+\codepart{Main functions}
+\begin{functable}
+\code{run.py} & Puts \code{src/} on the path, imports \code{main} & you (\code{python run.py})\\
+\code{main.main} & Creates \code{App}, runs Tk's event loop, records start-up crashes & \code{run.py}\\
+\code{App._build_ui} & Builds the sidebar, dock and empty pages & \code{App.__init__}\\
+\code{App._show_page} & Switches page; builds library pages and tool rows on first need & sidebar buttons, \code{_goto}\\
+\code{App._ensure_tools} & Builds every tool section (once) & \code{after(50)} timer, \code{_show_page}\\
+\code{App._pref} & Reads/writes \code{state/gui_prefs.json} & \code{_build_ui}, \code{_set_mode}, lyrics\\
+\end{functable}
+
+\codepart{How it runs with other files} \code{main.py} imports \code{library_index} (library data, Section~\ref{sec:code-views}),
+\code{plan_edit} and \code{tag_edit} (editing, Chapter~\ref{ch:library}), \code{device_media} (play, trim) and
+\code{config}. Long jobs are not run inside the window's process: buttons call \code{_run_cli_mode}, which starts
+\code{cli_runner.py} as a subprocess and streams its output into the log dock (Section~\ref{sec:code-runtool}).
+
+\codepart{Decisions and why}
+\begin{itemize}
+\item \emph{Pages are built lazily.} Building every page and tool row before the window appeared took 9--10 s on the
+owner's PC. Library pages now build on first visit and tool rows just after the first paint: about 7.6 s.
+\item \emph{The library is read once, from disk.} Browsing must never wait on, or interfere with, the device (other
+programs may be using it).
+\item \emph{Start-up crashes go to a file.} A double-clicked GUI has no console; without \code{startup_error.txt} a failed
+start would leave no trace.
+\end{itemize}
+
+\codepart{The real code, line by line}
+\begin{lstlisting}[language=Python,style=walk,caption={\texttt{run.py} (complete, without its docstring)}]
+import pathlib
+import sys
+
+_SRC = pathlib.Path(__file__).resolve().parent / "src"
+if str(_SRC) not in sys.path:
+    sys.path.insert(0, str(_SRC))
+
+from main import main  # noqa: E402
+
+if __name__ == "__main__":
+    main()
+\end{lstlisting}
+\inwords Lines 4--6 put \code{src/} at the front of the import path; line 8 can then import \code{main.py} by its bare
+name. That is the whole launcher.
+
+\begin{lstlisting}[language=Python,style=walk,caption={\texttt{App.\_build\_ui} (shortened)}]
+    def _build_ui(self):
+        self._pages, self._bodies, self._canvases, self._nav = {}, {}, {}, {}
+        self._library = library_index.load()
+        self._page_search, self._thumbs, self._members_cache = {}, {}, None
+        self._mode = self._pref("mode", "library")
+        # ... sidebar frame, dock, content frame ...
+        for pages in NAV.values():
+            for name in pages:
+                self._pages[name] = self._bodies[name] = tk.Frame(content, bg=BG_MAIN)
+                if name not in LIBRARY_VIEWS:
+                    self._scroll_page(name)
+                    if name != "Overview":
+                        self._page_title(self._bodies[name], name)
+        self._build_sidebar()
+        self._build_overview(self._bodies["Overview"])
+        self._build_pipeline(self._bodies["Sync & Pipeline"])
+        self._build_backup(self._bodies["Backup & Restore"])
+        self._tools_built = False
+        self._show_page("Overview")
+        self.after(50, self._ensure_tools)
+\end{lstlisting}
+\step1 Line 3 loads the library once, from disk. Every library page reads \code{self._library}.
+\step2 Line 5 reads the remembered Library/Operator mode.
+\step3 Lines 7--13 create an \emph{empty} frame for every page named in \code{NAV}. Tool pages get a scrollable canvas;
+library pages don't, because their table must fill the page.
+\step4 Lines 14--17 fill only the cheap, always-visible pages.
+\step5 Lines 18--20 show the Overview, then ask Tk to call \code{_ensure_tools} 50\,ms after the window is up.
+
+\begin{lstlisting}[language=Python,style=walk,caption={\texttt{App.\_show\_page} (the lazy part)}]
+        if name in LIBRARY_VIEWS and not self._pages[name].winfo_children():
+            self._build_library_page(name)
+        elif name != "Overview" and not getattr(self, "_tools_built", True):
+            self._ensure_tools()
+\end{lstlisting}
+\inwords A library page with no children yet is built now. Opening any tool page before the deferred build has run
+builds the tools at once, so a fast click never finds an empty page.
+
+\subsection{The pipeline: \texttt{spiral\_orchestrator.SpiralOrchestrator}}\label{sec:code-spiral}
+\codepart{What it is} The class that runs a button's stages in order (the section ``The spiral pipeline'' above describes the stages; this is the code).
+
+\codepart{Pseudocode}
+\begin{lstlisting}[style=pseudo]
+stages = STAGE_MATRIX[mode]          (one dictionary decides what each button runs)
+run():
+    if the canary probes fail (device silent, media index unreadable): stop
+    sort tracks into cohorts: low, medium, high, skip, quarantine
+    for rev, tier in (1, low), (2, medium), (3, high):
+        if the tier is empty: skip
+        allow genre sources up to GENRE_DEPTH[rev]   (4, then 7, then all 8)
+        run the per-track stages (download, tag, transfer, audit ...) on the tier
+        if this revolution wrote to the device: check the player's database
+        if the gate says the results look wrong: stop
+        after revolution 1: build the genre graph
+    repeat up to 3 times:
+        run each tool stage in `stages` as a subprocess, in a fixed order
+        if a real (--execute) pass found nothing to fix: stop early
+\end{lstlisting}
+
+\codepart{Main functions}
+\begin{functable}
+\code{__init__} & Picks the stage set for the mode & \code{main._spiral_run}, \code{cli_runner}\\
+\code{run} & The loop above; returns a stats dict & the same\\
+\code{_canary} & Read-only probes before anything is touched & \code{run}\\
+\code{_run_revolution} & Per-track stages for one tier & \code{run}\\
+\code{_run_tool} & Starts one curation script as a subprocess, captures its output & \code{run}\\
+\code{_verify_db}, \code{_gate} & Post-revolution checks; can stop the run & \code{run}\\
+\end{functable}
+
+\codepart{How it runs with other files} \code{main.py} creates the orchestrator on a worker thread and passes a log callback
+and a cancel flag (a one-item list the Cancel button sets). The per-track stages call into \code{downloader},
+\code{genre_client}, \code{audit} and the transport (\code{mtp_transfer}); the tool stages run scripts such as
+\code{walkman_desplinter.py} through \code{cli_runner.py run-tool}. \code{cohort_classifier.classify} reads the snapshot and tag
+snapshot to sort tracks.
+
+\codepart{Decisions and why}
+\begin{itemize}
+\item \emph{Three revolutions, cheap sources first.} Easy tracks are settled by reliable free sources; only the hard ones
+reach the slower or rate-limited ones (AI last), which saves quota and time.
+\item \emph{A canary before anything.} If the device is half-connected, stopping is better than ``fixing'' a library that
+looks empty.
+\item \emph{Tools as subprocesses.} A crash or memory leak in one curation tool can't take down the GUI or the rest of the run.
+\item \emph{Repeat until clean, at most three times.} Fixing one problem can uncover another (merging a deluxe edition can
+reveal a split album); each pass re-scans the device, so the cap keeps the run bounded.
+\end{itemize}
+
+\codepart{The real code, line by line}
+\begin{lstlisting}[language=Python,style=walk,caption={\texttt{SpiralOrchestrator.run} (skeleton)}]
+    def run(self) -> dict:
+        stats = {"mode": self.mode, "revolutions": {}}
+        ok, canary_detail = self._canary()
+        if not ok:
+            self._log(f"[Spiral] Canary FAILED -- aborting before touching library. ...", "ERROR")
+            return stats
+        from cohort_classifier import classify
+        cohorts = classify(self.mode, self._track_map)
+        for rev, tier in ((1, "low"), (2, "medium"), (3, "high")):
+            if self._cancel[0]:
+                break
+            cohort = cohorts.get(tier, [])
+            if cohort:
+                self._configure_revolution(rev)
+                rev_stats = self._run_revolution(rev, tier, cohort)
+                stats["revolutions"][rev] = rev_stats
+                if self._stages & {"transfer", "reorganize", "audit"}:
+                    rev_stats["db_verify"] = self._verify_db()
+                if not self._gate(rev, rev_stats):
+                    break
+            if rev == 1 and self._stages & {"tag", "audit"}:
+                self._build_graph()
+        _MAX_SPIRAL_PASSES = 3
+        for _pass_num in range(1, _MAX_SPIRAL_PASSES + 1):
+            # ... one self._run_tool(...) call per tool stage in self._stages,
+            #     stopping early when a real (--execute) pass finds nothing to do ...
+\end{lstlisting}
+\step1 \emph{Lines 3--6.} The canary: a few read-only probes. A failure returns before anything is changed.
+\step2 \emph{Line 10.} \code{self._cancel} is a one-element list shared with the GUI. A list (not a bool) is used so the
+GUI thread can change it and this thread sees the change.
+\step3 \emph{Line 14.} \code{_configure_revolution} sets the genre depth from \code{_GENRE_DEPTH}.
+\step4 \emph{Line 17.} \texttt{self.\_stages \& \{...\}} is a set intersection: ``does this mode include any stage that
+writes to the device?''
+\step5 \emph{Lines 21--22.} The genre graph is built after revolution 1 even when that tier was empty. (It used to sit
+inside \code{if cohort:}, so an empty first tier, the common case, silently disabled the graph for the whole run.)
+
+\subsection{Running one tool: \texttt{cli\_runner.py run-tool}}\label{sec:code-runtool}
+\codepart{What it is} The single entry point the GUI and the pipeline use to launch any curation script.
+
+\codepart{Pseudocode}
+\begin{lstlisting}[style=pseudo]
+run-tool <script.py> [flags]:
+    if script is not in RUN_TOOL_OK: refuse
+    try one ADB reconnect if the device seems offline
+    start: python -u <script.py> [flags]   with cwd = src/, UTF-8 output, unbuffered
+    copy each output line to our own output as it arrives
+    return the script's exit code
+\end{lstlisting}
+
+\codepart{Decisions and why}
+\begin{itemize}
+\item \emph{An allow-list} (\code{_RUN_TOOL_OK}): the GUI can only start known scripts. New tools must be added there.
+\item \emph{\code{cwd} = \code{src/}} so the script's flat imports work; \code{PYTHONIOENCODING=utf-8} so artist names
+in other scripts don't crash Windows' console encoding; \code{-u} so lines reach the GUI log as they happen.
+\end{itemize}
+\begin{lstlisting}[language=Python,style=walk,caption={\texttt{cli\_runner} run-tool delegator (core)}]
+        if not _passthru or _passthru[0] not in _RUN_TOOL_OK:
+            print(f"run-tool: script must be one of {sorted(_RUN_TOOL_OK)}", file=sys.stderr)
+            return 1
+        _script, _pt = _passthru[0], _passthru[1:]
+        _cmd = [sys.executable, "-u", _script, *_pt]
+        _attempt_adb_reconnect_if_needed()
+        _p = _sp.Popen(_cmd, cwd=str(getattr(__import__('config'), 'SRC_DIR', '.')),
+                       stdout=_sp.PIPE, stderr=_sp.STDOUT, text=True,
+                       encoding="utf-8", errors="replace",
+                       env={**os.environ, "PYTHONIOENCODING": "utf-8",
+                            "PYTHONUNBUFFERED": "1", "MSYS_NO_PATHCONV": "1"})
+        for _ln in _p.stdout:
+            print(_ln.rstrip())
+        _p.wait()
+        return _p.returncode
+\end{lstlisting}
+\inwords Line 5 uses \code{sys.executable}, the same Python that is running now, so the tool gets the same packages.
+Line 8 merges error output into normal output so the GUI shows both in order. \code{MSYS_NO_PATHCONV} (line 11) stops Git
+Bash from rewriting device paths like \code{/storage/...} into Windows paths when the tool is started from it.

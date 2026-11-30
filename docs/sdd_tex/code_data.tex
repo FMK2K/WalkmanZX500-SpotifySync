@@ -1,0 +1,134 @@
+%% ------------------------------------------------------------------ code: data
+\section{The code}\label{sec:code-data}
+Two data stores have their own code: the \code{media_info} table inside the \code{sync_state} database, and the plan file.
+
+\subsection{The \texttt{media\_info} table: \texttt{sync\_state}}\label{sec:code-store}
+\codepart{What it is} Three small functions added to the existing \code{sync_state} module to save and load the header
+facts produced by the library scanner.
+
+\codepart{Pseudocode}
+\begin{lstlisting}[style=pseudo]
+save_media_info(rows):
+    open the sync_state database (its own short-lived connection)
+    create the tables if they don't exist yet
+    for each row: insert, or replace the row with the same path
+    commit, close
+load_media_info():
+    open the database READ-ONLY; if it or the table doesn't exist: return {}
+    return { path: row } for every row
+\end{lstlisting}
+
+\codepart{Main functions}
+\begin{functable}
+\code{MEDIA_COLS} & The column order, used for both the table and the inserts & both functions\\
+\code{save_media_info} & Upserts scan results & \code{walkman_tag_scan.main}\\
+\code{load_media_info} & Read-only \{path: row\} & \code{library_index.load}, \code{walkman_tag_scan.main}\\
+\end{functable}
+
+\codepart{How it runs with other files} The scanner writes; the GUI reads. Nothing else touches the table:
+\begin{lstlisting}[style=pseudo]
+walkman_tag_scan --save_media_info--> state/.sync_state.db (media_info) --load_media_info--> library_index --> main.py
+\end{lstlisting}
+
+\codepart{Decisions and why}
+\begin{itemize}
+\item \emph{A table in the existing database, not a new file.} Lookups by path are instant, rows update in place, and there
+is one database to back up.
+\item \emph{Own connection, not \code{open_db()}.} The module's \code{open_db} also migrates old JSON state and repairs
+interrupted syncs. Loading a library page must not trigger either.
+\item \emph{The GUI opens it read-only,} so browsing can never change state.
+\end{itemize}
+
+\codepart{The real code, line by line}
+\begin{lstlisting}[language=Python,style=walk,caption={\texttt{sync\_state} media functions}]
+MEDIA_COLS = ("path", "size", "mtime", "codec", "bits", "rate", "bitrate", "has_art", "scanned_at")
+
+def _media_path(db=None) -> pathlib.Path:
+    return pathlib.Path(db or getattr(config, "SYNC_STATE_DB", config.BASE_DIR / ".sync_state.db"))
+
+def save_media_info(rows: list, db=None) -> None:
+    from contextlib import closing
+    with closing(sqlite3.connect(str(_media_path(db)), timeout=30)) as c, c:
+        c.executescript(_SCHEMA)
+        c.executemany(f"INSERT OR REPLACE INTO media_info VALUES ({','.join('?' * len(MEDIA_COLS))})",
+                      [tuple(r.get(k) for k in MEDIA_COLS) for r in rows])
+
+def load_media_info(db=None) -> dict:
+    try:
+        c = sqlite3.connect(f"file:{_media_path(db).as_posix()}?mode=ro", uri=True)
+    except sqlite3.Error:
+        return {}
+    try:
+        c.row_factory = sqlite3.Row
+        return {r["path"]: dict(r) for r in c.execute("SELECT * FROM media_info")}
+    except sqlite3.Error:
+        return {}
+    finally:
+        c.close()
+\end{lstlisting}
+\step1 \emph{Line 4.} The optional \code{db} argument lets tests use a temporary file instead of the real database.
+\step2 \emph{Line 8: two context managers in one \code{with}.} \code{closing(...)} closes the connection at the end; the
+second \code{c} uses the connection's own context manager, which commits on success and rolls back on an error. They run
+in reverse order on exit: commit first, then close.
+\step3 \emph{Line 9.} \code{_SCHEMA} is the module's \code{CREATE TABLE IF NOT EXISTS} script, so the table appears the
+first time it is needed and running it again does nothing.
+\step4 \emph{Lines 10--11.} \code{INSERT OR REPLACE}, keyed on \code{path}, updates a rescanned file in place. The
+\code{?} placeholders are generated from \code{MEDIA_COLS}, so a new column means changing one tuple and the schema.
+\step5 \emph{Line 15.} \code{mode=ro} opens the file read-only (and fails instead of creating an empty database if it
+doesn't exist yet). \code{sqlite3.Row} lets line 20 turn each row into a dict by column name.
+
+\subsection{The plan file: \texttt{plan\_edit} load and save}\label{sec:code-planfile}
+\codepart{What it is} The functions that read and write \code{state/favorites_playlists_plan.json} for the GUI editors
+(Section~\ref{sec:code-plan} covers the editing operations).
+
+\codepart{Pseudocode}
+\begin{lstlisting}[style=pseudo]
+load():  read the JSON (an empty plan if missing or broken); make sure "favorites" and "playlists" exist
+save(plan):
+    refresh each section's resolved_count
+    copy the current file to .json.bak
+    write the new plan to .tmp, then swap it into place in one step
+key(entry):  "<storage>/<folders...>/<filename>"   e.g. "SD card/Music/A/1.flac"
+\end{lstlisting}
+
+\codepart{How it runs with other files} Three existing tools read the same file:
+\code{walkman_playlist_import} (writes \code{.m3u8}), \code{walkman_favplaylist_apply} (stars favorites) and
+\code{walkman_dedup._load_favplaylist_protected_paths} (protects the files from deletion, used by \code{device_delete}).
+\code{key} produces the same string format as that protection set.
+
+\codepart{Decisions and why}
+\begin{itemize}
+\item \emph{Edit the existing plan instead of a new store}: three tools already use it, so one save updates all of them.
+\item \emph{Write to \code{.tmp} and replace.} \code{Path.replace} is atomic on Windows and Linux: a crash leaves the old plan
+or the new one, never half a file. The \code{.bak} keeps one step of undo.
+\item \emph{A missing or broken file loads as an empty plan,} so the editor still opens.
+\end{itemize}
+
+\codepart{The real code, line by line}
+\begin{lstlisting}[language=Python,style=walk,caption={\texttt{plan\_edit} load, save, key}]
+def load() -> dict:
+    try:
+        plan = json.loads(PLAN.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        plan = {}
+    plan.setdefault("favorites", {}).setdefault("resolved", [])
+    plan.setdefault("playlists", {})
+    return plan
+
+def save(plan: dict) -> None:
+    for sec in [plan["favorites"], *plan["playlists"].values()]:
+        sec["resolved_count"] = len(sec.get("resolved", []))
+    if PLAN.exists():
+        PLAN.with_suffix(".json.bak").write_text(PLAN.read_text(encoding="utf-8"), encoding="utf-8")
+    tmp = PLAN.with_suffix(".tmp")
+    tmp.write_text(json.dumps(plan, indent=1, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(PLAN)
+
+def key(e: dict) -> str:
+    d = e.get("device") or {}
+    return "/".join([d.get("storage", ""), *d.get("parts", []), d.get("filename", "")])
+\end{lstlisting}
+\inwords Line 6: \code{setdefault} returns the existing value or inserts the default, so the chain guarantees
+\code{plan["favorites"]["resolved"]} exists. Line 11: \code{*plan["playlists"].values()} spreads every playlist into the
+list after the favorites section, so one loop updates all counts. Line 14: \code{with_suffix(".json.bak")} on
+\code{..._plan.json} gives \code{..._plan.json.bak}. Line 21: the \code{*} spreads the folder list into the joined path.

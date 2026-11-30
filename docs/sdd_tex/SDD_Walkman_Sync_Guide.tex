@@ -1,0 +1,175 @@
+%% =====================================================================
+%%  Walkman Sync -- Software Design Description
+%%  Layout follows the course lecture notes (after M. Lorig's CFRM 504 notes).
+%%  Compile with:  pdflatex (x3)
+%% =====================================================================
+\documentclass[11pt,letterpaper,twoside,openany]{book}
+
+%% ---------- fonts: Concrete text + Latin Modern math ----------
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\renewcommand{\rmdefault}{ccr}
+\usepackage{amsmath,amssymb,amsthm}
+\input{t1ccr.fd}
+\DeclareFontShape{T1}{ccr}{b}{n}{<->ssub*ccr/m/n}{}
+\DeclareFontShape{T1}{ccr}{bx}{n}{<->ssub*ccr/m/n}{}
+\DeclareFontShape{T1}{ccr}{b}{it}{<->ssub*ccr/m/it}{}
+\DeclareFontShape{T1}{ccr}{bx}{it}{<->ssub*ccr/m/it}{}
+\DeclareFontShape{T1}{ccr}{b}{sc}{<->ssub*ccr/m/sc}{}
+\DeclareFontShape{T1}{ccr}{bx}{sc}{<->ssub*ccr/m/sc}{}
+
+%% ---------- page layout ----------
+\usepackage[letterpaper,top=1.0in,bottom=1.0in,left=0.8in,right=0.8in,headsep=0.3in]{geometry}
+\usepackage[parfill]{parskip}
+\linespread{1.18}
+\usepackage[expansion=false]{microtype}   % Concrete is bitmap-only on some TeX installs
+\emergencystretch=2em
+
+%% ---------- headings ----------
+\usepackage{titlesec}
+\titleformat{\chapter}[display]
+  {\normalfont\scshape\huge\filright}{\chaptertitlename\ \thechapter}{24pt}{\Huge}
+\titlespacing*{\chapter}{0pt}{40pt}{28pt}
+\titleformat{\section}{\normalfont\scshape\Large}{\thesection}{1em}{}
+\titleformat{\subsection}{\normalfont\scshape\large}{\thesubsection}{1em}{}
+\titleformat{\subsubsection}[runin]{\normalfont\scshape}{}{0pt}{}[.]
+\setcounter{secnumdepth}{2}
+\pagestyle{headings}
+
+%% ---------- tables, lists, colour, boxes ----------
+\usepackage{booktabs,array,tabularx,longtable}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+\newcolumntype{P}[1]{>{\raggedright\arraybackslash}p{#1}}
+\usepackage{enumitem}
+\setlist{itemsep=2pt,topsep=4pt}
+\usepackage{xcolor}
+\usepackage[most]{tcolorbox}
+\newtcolorbox{bigidea}[1][The idea in one sentence]{%
+  enhanced, breakable, colback=black!3, colframe=black!55, boxrule=0.5pt, arc=0pt,
+  left=7pt, right=7pt, top=5pt, bottom=5pt,
+  fonttitle=\normalfont\scshape, coltitle=white, title={#1}}
+\newtcolorbox{careful}[1][Be careful]{%
+  enhanced, breakable, colback=white, colframe=black!55, boxrule=0.5pt, arc=0pt,
+  borderline west={2.5pt}{0pt}{black!55}, left=7pt, right=7pt, top=4pt, bottom=4pt,
+  fonttitle=\normalfont\scshape, coltitle=black, colbacktitle=black!8, title={#1}}
+\newtcolorbox{summarycard}[1][Summary card]{%
+  enhanced, breakable, colback=white, colframe=black!70, boxrule=0.8pt, arc=0pt, sharp corners,
+  left=7pt, right=7pt, top=4pt, bottom=4pt,
+  fonttitle=\normalfont\scshape, coltitle=white, colbacktitle=black!70, title={#1}}
+\newtcolorbox{rulebox}{%
+  enhanced, colback=black!3, colframe=black!30, boxrule=0.4pt, arc=0pt, halign=center,
+  left=6pt, right=6pt, top=3pt, bottom=3pt}
+
+%% ---------- figures ----------
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc,shapes.geometric,decorations.pathreplacing}
+\usepackage{caption}
+\captionsetup{font=normalsize,labelsep=colon}
+
+%% ---------- code ----------
+\usepackage{listings}
+\lstset{basicstyle=\ttfamily\footnotesize, columns=fullflexible, keepspaces=true,
+  frame=lines, framerule=0.4pt, xleftmargin=6pt, xrightmargin=6pt,
+  commentstyle=\itshape\color{black!60}, keywordstyle=\color{black},
+  showstringspaces=false, aboveskip=8pt, belowskip=8pt, breaklines=true,
+  breakatwhitespace=false, upquote=true}
+% real source excerpts: numbered so the text can say "line 7"
+\lstdefinestyle{walk}{literate={·}{{\textperiodcentered}}1,
+  numbers=left,numberstyle=\tiny\ttfamily\color{black!50},numbersep=6pt,xleftmargin=20pt}
+% pseudocode: plain words, no numbers, light background
+\lstdefinestyle{pseudo}{basicstyle=\ttfamily\footnotesize, frame=single, framerule=0.3pt,
+  backgroundcolor=\color{black!3}, morekeywords={for,each,if,else,return,while,try,then,stop,skip}}
+% the per-module "how it fits" block used in every chapter's code section
+\newcommand{\codepart}[1]{\par\medskip\noindent\textsc{#1.}\ }
+\newenvironment{functable}{\par\smallskip\noindent\tabularx{\textwidth}{@{}P{4.4cm}LP{3.8cm}@{}}\toprule
+Function & What it does & Called by\\\midrule}{\bottomrule\endtabularx\par\smallskip}
+
+%% ---------- links ----------
+\usepackage[obeyspaces,spaces]{url}
+\urlstyle{tt}
+\usepackage[colorlinks=true,linkcolor=magenta,citecolor=magenta,urlcolor=cyan,
+            pdftitle={Walkman Sync -- Software Design Description},
+            pdfauthor={Feisal Kiiru}]{hyperref}
+\DeclareUrlCommand\code{\urlstyle{tt}}
+
+%% ---------- theorem-like environments ----------
+\newtheoremstyle{lorig}{8pt}{8pt}{\normalfont}{}{\normalfont}{.}{ }%
+  {\underline{\textsc{\thmname{#1}}}\thmnumber{ #2}\thmnote{ (\textsc{#3})}}
+\theoremstyle{lorig}
+\newtheorem{example}{Example}[chapter]
+\newtheorem{remark}[example]{Remark}
+\newtheorem{requirement}[example]{Rule}
+\newcommand{\step}[1]{\par\smallskip\noindent\textsc{Step #1.}\ }
+\newcommand{\inwords}{\textit{In words:}\ }
+\newcommand{\source}[1]{\par\noindent{\small\textsc{Sources.}\ #1}\par\medskip}
+
+\begin{document}
+\frontmatter
+
+\begin{titlepage}
+\centering
+\vspace*{1.5in}
+{\Huge\scshape Walkman Sync\par}
+\vspace{0.25in}
+{\LARGE\scshape Software Design Description\par}
+\vspace{0.5in}
+{\large How the system works, and why it is built this way\par}
+\vspace{0.5in}
+{\large SpotifyTuner \textperiodcentered\ Sony Walkman NW-ZX507\par}
+\vspace{0.2in}
+{\large Version 2026-11-29, revision 5\par}
+\vfill
+{\small This document describes the system after the ``Better Than Both'' plan, Phases 0 to 6.\\
+\code{docs/SDD_SpotifyTuner_Complete.md} remains the complete history and incident register.\par}
+\end{titlepage}
+
+\chapter*{Document control}
+\markboth{DOCUMENT CONTROL}{DOCUMENT CONTROL}
+\addcontentsline{toc}{chapter}{Document control}
+
+\begin{center}
+\begin{tabularx}{\textwidth}{@{}P{3.6cm}L@{}}
+\toprule
+Field & Value\\
+\midrule
+Document & \code{SDD_Walkman_Sync_Guide}\\
+Version & 2026-11-29, revision 5 (LaTeX edition)\\
+Status & Current. Describes the system after the ``Better Than Both'' plan, Phases 0 to 6.\\
+Audience & Developers new to the project; the owner, as a reference.\\
+Device & Sony Walkman NW-ZX507 (Android 9).\\
+Related documents & \code{docs/SDD_SpotifyTuner_Complete.md} (full history and incident register);
+\code{README.md} (user guide and version history); \code{docs/SDD_MK13.md}; \code{docs/planning/phase1_audit.md};
+\code{task_plan.md}, \code{progress.md}, \code{findings.md}.\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{center}
+\begin{tabularx}{\textwidth}{@{}lP{2.2cm}L@{}}
+\toprule
+Revision & Date & Change\\
+\midrule
+1 & 2026-11-29 & First version, written as a guided tutorial with exercises.\\
+2 & 2026-11-29 & Reorganised into SDD sections. Exercises and their answers removed; their worked examples
+moved into the text.\\
+3 & 2026-11-29 & Typeset in LaTeX in the style of the course lecture notes. Added material from
+\code{README.md}: operating environment and installation, the download and metadata waterfalls, track
+matching, transfer details, the GUI entry points, link sync, a configuration reference, the document
+lineage, and the README's known rough edges.\\
+4 & 2026-11-29 & Walkman Skin removed from the design: its chapter, and its rows in the device, interface, data,
+rationale and limitations tables. New Appendix~\ref{app:retired} records the retired skin and the archived ZX507 DSP
+investigation (\code{archive/hires_decompile/}).\\
+5 & 2026-11-29 & Each design chapter (Chapters~\ref{ch:arch} to~\ref{ch:library}) now ends with ``The code'': for every module, its pseudocode, main functions and their callers, how it runs with other files, the decisions and why, and the real source read line by line. Covers start-up, the spiral pipeline, \code{cli_runner}, the ADB channel and its lock, the transport router, the snapshot reader, \code{sync_state}, the plan file, the delete guard, copy verification, idempotency, safe overwrite, the tag-write gate, the download waterfall, the scanner, \code{library_index}, the library pages, \code{tag_edit}, \code{plan_edit}, lyrics timing and the restore check.\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\tableofcontents
+
+\mainmatter
+\input{sdd_body}
+
+\appendix
+\input{sdd_appendix}
+
+\end{document}
